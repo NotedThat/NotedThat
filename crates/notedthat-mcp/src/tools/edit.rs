@@ -1,13 +1,9 @@
-use super::args::{parse_kb, parse_object_path};
+use super::args::{parse_kb, parse_object_path, write_outcome};
 use super::range::{EditSpan, RangeArgs};
 use crate::client::NotedThatClient;
-use crate::error::{McpToolError, map_response};
-use rmcp::{
-    ErrorData as McpError,
-    model::{CallToolResult, ContentBlock},
-};
+use rmcp::{ErrorData as McpError, model::CallToolResult};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 // The tool's arguments, parsed: the range is one `EditSpan`, so a call naming
 // no range, half a pair or both pairs is refused while its arguments are
@@ -70,12 +66,6 @@ impl TryFrom<RawEditArgs> for EditArgs {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct EditResult {
-    etag: Option<String>,
-    location: Option<String>,
-}
-
 pub(super) async fn run(
     client: &NotedThatClient,
     args: EditArgs,
@@ -90,22 +80,7 @@ pub(super) async fn run(
         .header("If-Match", &args.if_match)
         .body(args.content.into_bytes());
 
-    let resp = req.send().await.map_err(McpToolError::Transport)?;
-    let resp = map_response(resp).await.map_err(McpError::from)?;
-
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-    let location = resp
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-
-    let result = EditResult { etag, location };
-    Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
+    write_outcome(req).await
 }
 
 #[cfg(test)]

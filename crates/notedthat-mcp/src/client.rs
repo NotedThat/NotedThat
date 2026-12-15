@@ -246,6 +246,10 @@ impl NotedThatClient {
     }
 
     /// Build a URL for the API: `<base>/api/v1/<segments joined with '/'>`.
+    ///
+    /// Each segment is pushed with `url`'s `PATH_SEGMENT` encoding, which leaves
+    /// `: @ [ ] ^ | ! $ & ' ( ) * + , ; =` and the other sub-delims unencoded;
+    /// `ObjectPath` accepts these.
     pub(crate) fn api_v1_url(&self, path_segments: &[&str]) -> Url {
         let mut url = self.base_url.clone();
         {

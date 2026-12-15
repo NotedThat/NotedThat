@@ -1,12 +1,8 @@
-use super::args::{parse_kb, parse_object_path};
+use super::args::{parse_kb, parse_object_path, write_outcome};
 use crate::client::NotedThatClient;
-use crate::error::{McpToolError, map_response};
-use rmcp::{
-    ErrorData as McpError,
-    model::{CallToolResult, ContentBlock},
-};
+use rmcp::{ErrorData as McpError, model::CallToolResult};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WriteArgs {
@@ -18,19 +14,12 @@ pub struct WriteArgs {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-struct WriteResult {
-    etag: Option<String>,
-    location: Option<String>,
-}
-
 pub(super) async fn run(
     client: &NotedThatClient,
     args: WriteArgs,
 ) -> Result<CallToolResult, McpError> {
     let kb = parse_kb(&args.kb)?;
     let path = parse_object_path(&args.path, "path")?;
-    // NOTE: url::push() uses PATH_SEGMENT encoding and leaves : @ [ ] ^ | ! $ & ' ( ) * + , ; = and sub-delims unencoded; ObjectPath accepts these.
     let url = client.api_v1_url(&["knowledgebases", kb.as_str(), path.as_str()]);
 
     let mut req = client
@@ -47,22 +36,7 @@ pub(super) async fn run(
         req = req.header("If-None-Match", inm);
     }
 
-    let resp = req.send().await.map_err(McpToolError::Transport)?;
-    let resp = map_response(resp).await.map_err(McpError::from)?;
-
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-    let location = resp
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-
-    let result = WriteResult { etag, location };
-    Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
+    write_outcome(req).await
 }
 
 #[cfg(test)]
