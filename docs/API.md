@@ -2348,7 +2348,7 @@ Read an object, whole or by byte range or line range.
 - `byte_start?` (u64, inclusive), `byte_end?` (u64, **exclusive**) — a byte slice
 - `line_start?` (u64, 1-based inclusive), `line_end?` (u64, 1-based inclusive) — a line slice; `line_end = line_start - 1` names an insert point and returns an empty slice
 
-**Response**: the text in `content[0].text`, and in `structuredContent` the same text under `text` beside the read's own metadata — from the same HTTP response as the text, never from a separate `list` or `HEAD`, whose answer could describe a newer version. The text is in both halves on purpose: MCP asks that `structuredContent` and `content` be functionally equivalent, and a host that hands the model only the structured half (some do once a tool declares an output schema) must still hand it the document.
+**Response**: the text in `content[0].text`, and in `structuredContent` the same text under `text` beside the read's own metadata — from the same HTTP response as the text, never from a separate `list` or `HEAD`, whose answer could describe a newer version. The text is in both halves on purpose: MCP asks that `structuredContent` and `content` be functionally equivalent, and a host that hands the model only the structured half (some do once a tool declares an output schema) must still hand it the document. When `lossy` is `true`, `content` carries a second text block, a one-sentence warning that U+FFFD replaced bytes and the text must not be written back, so a host that forwards only `content` is warned too; `content[0].text` stays the text alone, and every other read has exactly one block.
 
 ```json
 {

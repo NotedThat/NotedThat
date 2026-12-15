@@ -216,6 +216,10 @@ fn parse_unsatisfied_total(spec: &str) -> Option<u64> {
     spec.trim().strip_prefix("*/")?.parse().ok()
 }
 
+/// The second text block of a lossy read; the first stays the text alone.
+const LOSSY_WARNING: &str = "Warning: this object is not valid UTF-8 in the range read; \
+    U+FFFD stands in for the bytes that were replaced. Do not write this text back.";
+
 pub(super) async fn run(
     client: &NotedThatClient,
     args: ReadArgs,
@@ -243,6 +247,7 @@ pub(super) async fn run(
     let text = String::from_utf8_lossy(&bytes);
     // `from_utf8_lossy` only allocates when it had to replace something.
     meta.lossy = matches!(text, std::borrow::Cow::Owned(_));
+    let lossy = meta.lossy;
     let text = text.into_owned();
     // The text goes in both halves. MCP asks that `structuredContent` and
     // `content` be functionally equivalent: a host that prefers the structured
@@ -252,6 +257,10 @@ pub(super) async fn run(
     // shows only `content` would then show the document wrapped in its own
     // description.
     let mut result = CallToolResult::success(vec![ContentBlock::text(text.clone())]);
+    if lossy {
+        // A host that forwards only `content` never sees the `lossy` flag.
+        result.content.push(ContentBlock::text(LOSSY_WARNING));
+    }
     result.structured_content =
         Some(serde_json::to_value(ReadResult { text, meta }).map_err(McpToolError::from)?);
     Ok(result)
@@ -329,6 +338,13 @@ mod tests {
                 .await;
             let result = run(&client(&server.uri()), file_args()).await.unwrap();
             assert_eq!(meta_of(&result).lossy, lossy, "{body:?}");
+            // The warning is a second block, and only on a lossy read.
+            let warnings: Vec<_> = result.content[1..]
+                .iter()
+                .map(|block| block.as_text().expect("text block").text.as_str())
+                .collect();
+            let expected: &[&str] = if lossy { &[LOSSY_WARNING] } else { &[] };
+            assert_eq!(warnings, expected, "{body:?}");
         }
     }
 
