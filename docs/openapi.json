@@ -1831,7 +1831,7 @@
         "properties": {
           "depth": {
             "type": "integer",
-            "description": "Jobs waiting.",
+            "description": "Jobs accepted and not yet fully indexed: waiting or in progress.",
             "minimum": 0
           },
           "capacity": {

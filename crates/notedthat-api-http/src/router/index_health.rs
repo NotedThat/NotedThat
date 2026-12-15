@@ -81,7 +81,7 @@ impl From<IndexState> for IndexStateName {
 /// The shared indexing queue at this moment.
 #[derive(Serialize, utoipa::ToSchema)]
 struct QueueView {
-    /// Jobs waiting.
+    /// Jobs accepted and not yet fully indexed: waiting or in progress.
     depth: usize,
     /// Jobs the queue holds; a write finding it full is answered `503`.
     capacity: usize,
