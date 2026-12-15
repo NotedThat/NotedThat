@@ -300,6 +300,14 @@ Losing it is survivable — the `fs` ETag is derived from content, and a content
 a guess from the file extension — but an explicitly set content type that the extension does not
 imply is gone.
 
+A write on `fs` goes to a temp file named `.notedthat-tmp-*` and is renamed into place. A hard
+kill (`SIGKILL`, power loss) mid-write can leave that temp file behind; the object it was
+replacing is untouched. At the next start, once the root is claimed, the server removes every
+such file under `nt-*/` and `.notedthat-meta/`, prunes the directories that held nothing else,
+and logs one warning with the count and bytes: `removed temp files left behind by an unclean
+stop`. A backup taken mid-write may contain such files; they are harmless and are swept the same
+way after a restore.
+
 ### Restore
 
 1. Restore the objects (and, on `fs`, the whole root).
