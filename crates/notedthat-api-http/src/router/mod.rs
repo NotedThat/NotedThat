@@ -22,8 +22,7 @@ use crate::bounds::{RequestBounds, bound};
 use crate::middleware::auth_middleware;
 use crate::state::AppState;
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Request};
-use axum::handler::Handler;
+use axum::extract::Request;
 use axum::http::HeaderName;
 use axum::middleware::from_fn_with_state;
 use axum::routing::get;
@@ -136,9 +135,7 @@ pub fn build_bounded_router(state: AppState, bounds: &RequestBounds) -> Router {
         .route(ROUTE_KB, get(list_objects))
         .route(
             ROUTE_KB_SEARCH,
-            axum::routing::post(crate::search_route::search_kb).layer(
-                axum::extract::DefaultBodyLimit::max(crate::search_route::SEARCH_BODY_MAX_BYTES),
-            ),
+            axum::routing::post(crate::search_route::search_kb),
         )
         .route(ROUTE_KB_INDEX, get(get_index_health))
         .route(
@@ -151,20 +148,14 @@ pub fn build_bounded_router(state: AppState, bounds: &RequestBounds) -> Router {
                 .head(head_object)
                 .put(put_object)
                 .delete(delete_object)
-                .patch(patch_object.layer(DefaultBodyLimit::disable()))
-                .post(post_object.layer(DefaultBodyLimit::disable())),
+                .patch(patch_object)
+                .post(post_object),
         )
         .route_layer(from_fn_with_state(bounds.clone(), bound));
     let streaming_api = Router::new().route(ROUTE_KB_EVENTS, get(subscribe_events));
     let api_routes = bounded_api
         .merge(streaming_api)
-        .layer(
-            ServiceBuilder::new()
-                .layer(DefaultBodyLimit::max(helpers::body_limit_usize(
-                    MAX_BODY_BYTES,
-                )))
-                .layer(from_fn_with_state(state.clone(), auth_middleware)),
-        )
+        .layer(from_fn_with_state(state.clone(), auth_middleware))
         .with_state(state.clone());
 
     let bounded_root = Router::new()
@@ -185,8 +176,9 @@ pub fn build_bounded_router(state: AppState, bounds: &RequestBounds) -> Router {
         .route_layer(from_fn_with_state(bounds.clone(), bound));
 
     // Request-id generation and tracing wrap every surface this router serves,
-    // including the unauthenticated root routes. Only `auth_middleware` and the
-    // API body limit stay nested on `/api/v1`.
+    // including the unauthenticated root routes. Only `auth_middleware` stays
+    // nested on `/api/v1`; body sizes are capped where each handler reads its
+    // body, in `helpers::read_bounded_body`.
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
@@ -300,7 +292,7 @@ mod bounded_routes {
         // Between the comment introducing the outer router and the merge of
         // `bounded_root` into it: the routes it registers for itself.
         let outer = source
-            .split("API body limit stay nested")
+            .split("body, in `helpers::read_bounded_body`")
             .nth(1)
             .and_then(|after| after.split(".merge(bounded_root)").next())
             .expect("the outer router");
