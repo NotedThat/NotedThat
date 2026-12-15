@@ -1724,7 +1724,7 @@ the listing rule admits still learns that indexing failed, and when.
 |-------|---------|
 | `state` | One of `failed`, `stale`, `backpressured`, `indexing`, `healthy` — see the table below. When more than one applies, the first in that order wins |
 | `pending` | Events for this knowledge base queued or being indexed — an object is counted until its embed and upsert have finished, or failed |
-| `queue` | The process-wide indexing queue (D38): events waiting, and the fixed capacity. `depth == capacity` means writers are being refused with `503` right now |
+| `queue` | The process-wide indexing queue (D38): events accepted and not yet fully indexed (waiting or in progress), and the fixed capacity. `depth == capacity` means writers are being refused with `503` right now |
 | `worker` | `running`, or `stopped` once the indexer loop has ended (a crash, or shutdown in progress) |
 | `last_indexed_at` | When an event for this knowledge base last completed — an upsert, a tombstone, or a refresh that found the index current. `null` until one has |
 | `last_failure` | The most recent `INDEXING_FAILED` for this knowledge base, kept even after a later success: when; for a caller who may `list` the whole knowledge base the pipeline's own one-line error (`summary`, at most 200 characters — the same string the stream's `object.index_failed` carries); for a caller who may `list` it, the object key. `null` if none |
