@@ -9,8 +9,6 @@
 //! what let it replace the older per-suite helpers before the transport
 //! changed.
 
-#![allow(clippy::missing_panics_doc)]
-
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -61,6 +59,10 @@ impl McpSession {
     }
 
     /// The session id `initialize` returned, if the server issued one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the session id lock is poisoned, which takes an earlier panic while it was held.
     #[must_use]
     pub fn session_id(&self) -> Option<String> {
         self.session_id.lock().expect("session id lock").clone()
@@ -73,6 +75,10 @@ impl McpSession {
     /// an id it was never given, which is the case the D68 binding refuses. It
     /// also stops the raw helpers initializing a session of their own, since
     /// they only do that when there is none.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the session id lock is poisoned, which takes an earlier panic while it was held.
     pub fn adopt_session(&self, session_id: &str) {
         *self.session_id.lock().expect("session id lock") = Some(session_id.to_owned());
     }
@@ -99,6 +105,11 @@ impl McpSession {
 
     /// One `POST /mcp` with the streamable-HTTP headers, the credential when
     /// the session has one, and the session id when it is known.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the request cannot be built or sent, or no response head arrives
+    /// within the client's 30 second timeout. Also panics if the session id lock is poisoned, which takes an earlier panic while it was held.
     pub async fn post(&self, body: &serde_json::Value) -> reqwest::Response {
         let request = self
             .client
@@ -155,6 +166,15 @@ impl McpSession {
     /// one and everything after would run on that — two sessions per test,
     /// assertions made on one and work done on the other, and anything
     /// session-scoped silently testing nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the HTTP status is not a success, if the answer is not a JSON-RPC
+    /// 2.0 message, or if its `id` is not `id`. Also panics wherever
+    /// [`Self::post`], [`Self::initialize`], [`Self::session_init`] and
+    /// [`Self::message_of`] do, since the request goes through them; the last is
+    /// where a body that does not finish within the client's 30 second timeout
+    /// lands, because [`Self::post`] returns at the response head.
     pub async fn request(
         &self,
         id: u64,
@@ -230,6 +250,13 @@ impl McpSession {
 
     /// `initialize`, with the answer; remembers the session id when the
     /// server issues one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the HTTP status is not a success or the answer holds no JSON-RPC
+    /// message. Also panics wherever [`Self::post`] and [`Self::message_of`] do;
+    /// the latter is where a body that does not finish within the client's 30
+    /// second timeout lands.
     pub async fn initialize(&self) -> serde_json::Value {
         let response = self
             .send(
@@ -259,6 +286,11 @@ impl McpSession {
 
     /// What a client does before its first tool call: `initialize`, then the
     /// `initialized` notification.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the server does not accept the `initialized` notification with a
+    /// success status. Also panics wherever [`Self::initialize`] does.
     pub async fn session_init(&self) {
         let _ = self.initialize().await;
         let response = self
@@ -291,6 +323,11 @@ impl McpSession {
 
     /// `DELETE /mcp` for this session; the raw answer. The session id is
     /// forgotten, so the next `request` opens a new one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the request cannot be built or sent, or no response head arrives
+    /// within the client's 30 second timeout. Also panics if the session id lock is poisoned, which takes an earlier panic while it was held.
     pub async fn close(&self) -> reqwest::Response {
         let request = self.client.delete(&self.mcp_url);
         let response = self
@@ -304,6 +341,13 @@ impl McpSession {
 
     /// Open the server-to-client notification leg (`GET /mcp`) for this
     /// session, initializing first when it has none; the raw answer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the request cannot be built or sent, or if the session id lock
+    /// is poisoned, which takes an earlier panic while it was held. Also panics
+    /// wherever [`Self::session_init`] does, when the session has to be
+    /// initialized first.
     pub async fn open_notifications(&self) -> reqwest::Response {
         if self.session_id().is_none() {
             self.session_init().await;
@@ -319,6 +363,11 @@ impl McpSession {
     }
 
     /// The notification leg as a reader, asserting it opened.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the answer is not `200 OK`. Also panics wherever
+    /// [`Self::open_notifications`] does.
     pub async fn notifications(&self) -> NotificationStream {
         let response = self.open_notifications().await;
         assert_eq!(
@@ -371,7 +420,12 @@ impl NotificationStream {
         true
     }
 
-    /// The next message, within `timeout`; panics when none arrives.
+    /// The next message, within `timeout`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no message arrives within `timeout`, or if the stream ends (or
+    /// fails to read) before one does.
     pub async fn next(&mut self, timeout: Duration) -> serde_json::Value {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -400,6 +454,11 @@ impl NotificationStream {
     /// one. Without the second assertion, a regression that closed the leg on
     /// the first write would turn every negative assertion in the subscription
     /// suite green at once.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a message arrives within `quiet`, or if the stream has ended by
+    /// then.
     pub async fn expect_silence(&mut self, quiet: Duration) {
         let seen = self.collect_for(quiet).await;
         assert!(
