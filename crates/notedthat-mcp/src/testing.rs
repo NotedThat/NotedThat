@@ -171,8 +171,10 @@ impl McpSession {
     ///
     /// Panics if the HTTP status is not a success, if the answer is not a JSON-RPC
     /// 2.0 message, or if its `id` is not `id`. Also panics wherever
-    /// [`Self::post`], [`Self::initialize`] and [`Self::session_init`] do, since
-    /// the request goes through them.
+    /// [`Self::post`], [`Self::initialize`], [`Self::session_init`] and
+    /// [`Self::message_of`] do, since the request goes through them; the last is
+    /// where a body that does not finish within the client's 30 second timeout
+    /// lands, because [`Self::post`] returns at the response head.
     pub async fn request(
         &self,
         id: u64,
@@ -252,7 +254,9 @@ impl McpSession {
     /// # Panics
     ///
     /// Panics if the HTTP status is not a success or the answer holds no JSON-RPC
-    /// message. Also panics wherever [`Self::post`] does.
+    /// message. Also panics wherever [`Self::post`] and [`Self::message_of`] do;
+    /// the latter is where a body that does not finish within the client's 30
+    /// second timeout lands.
     pub async fn initialize(&self) -> serde_json::Value {
         let response = self
             .send(
@@ -340,8 +344,10 @@ impl McpSession {
     ///
     /// # Panics
     ///
-    /// Panics if the request cannot be built or sent. Also panics wherever
-    /// [`Self::session_init`] does, when the session has to be initialized first.
+    /// Panics if the request cannot be built or sent, or if the session id lock
+    /// is poisoned, which takes an earlier panic while it was held. Also panics
+    /// wherever [`Self::session_init`] does, when the session has to be
+    /// initialized first.
     pub async fn open_notifications(&self) -> reqwest::Response {
         if self.session_id().is_none() {
             self.session_init().await;
