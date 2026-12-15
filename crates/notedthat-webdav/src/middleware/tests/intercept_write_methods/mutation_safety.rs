@@ -596,3 +596,38 @@ async fn copy_with_a_malformed_if_header_returns_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(storage.copy_options().len(), 0);
 }
+
+async fn proppatch_status(body: Body) -> StatusCode {
+    let storage = empty_storage();
+    storage.insert("notes", "a.md", "x", "\"e1\"").await;
+    app(storage)
+        .oneshot(
+            HttpRequest::builder()
+                .method("PROPPATCH")
+                .uri("/webdav/notes/a.md")
+                .body(body)
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+/// Only a body measured as too large is `413`; one that cannot be read is `400` (#516).
+#[tokio::test]
+async fn proppatch_body_over_the_limit_returns_413() {
+    // Streamed, so no `Content-Length` announces the size up front.
+    let body = Body::from_stream(futures::stream::iter([
+        Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 64 * 1024])),
+        Ok(Bytes::from_static(b"x")),
+    ]));
+    assert_eq!(proppatch_status(body).await, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn proppatch_body_read_failure_returns_400() {
+    let body = Body::from_stream(futures::stream::once(async {
+        Err::<Bytes, std::io::Error>(std::io::Error::other("client disconnected"))
+    }));
+    assert_eq!(proppatch_status(body).await, StatusCode::BAD_REQUEST);
+}

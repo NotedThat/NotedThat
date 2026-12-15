@@ -107,8 +107,20 @@ pub(crate) async fn handle_proppatch(state: WebDavState, req: Request) -> Respon
         return StatusCode::PRECONDITION_FAILED.into_response();
     }
 
-    let Ok(body) = to_bytes(req.into_body(), MAX_PROPPATCH_BODY).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body = match to_bytes(req.into_body(), MAX_PROPPATCH_BODY).await {
+        Ok(body) => body,
+        // Only a body measured as too large is `413`; a client that reset or
+        // stopped mid-body sent a bad request, not a large one.
+        Err(error) => {
+            let over_limit = std::error::Error::source(&error)
+                .is_some_and(<dyn std::error::Error>::is::<http_body_util::LengthLimitError>);
+            return if over_limit {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+            .into_response();
+        }
     };
     let Some(properties) = parse_propertyupdate(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
