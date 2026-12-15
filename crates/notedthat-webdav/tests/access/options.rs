@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode};
 use notedthat_webdav::router::build_router;
 use tower::ServiceExt;
 
-use super::fixture::{policy, request, state_with_policies};
+use super::fixture::{ALICE_TOKEN, policy, request, state_with_policies};
 use super::storage::memory_storage;
 
 #[tokio::test]
@@ -123,4 +123,85 @@ async fn anonymous_content_preserves_range_and_conditional_responses() {
     // Then
     assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(conditional.status(), StatusCode::NOT_MODIFIED);
+}
+
+/// `Allow` for a signed-in caller names the write methods their grants cover,
+/// and only those (#453).
+#[tokio::test]
+async fn signed_in_options_advertises_the_write_methods_the_caller_holds() {
+    // Given: one knowledge base per grant
+    let storage = Arc::new(memory_storage([]).await);
+    let app = build_router(state_with_policies(
+        storage,
+        BTreeMap::from([
+            (
+                "discoverable".to_string(),
+                policy(Who::SignedIn, &[Verb::Read, Verb::Write, Verb::Delete]),
+            ),
+            (
+                "private".to_string(),
+                policy(Who::SignedIn, &[Verb::Read, Verb::Write]),
+            ),
+        ]),
+    ));
+    let allow_of = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let mut request = request("OPTIONS", uri);
+            request.headers_mut().insert(
+                "authorization",
+                format!("Bearer {ALICE_TOKEN}").parse().expect("header"),
+            );
+            let response = app.oneshot(request).await.expect("options");
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{uri}");
+            response.headers()["allow"]
+                .to_str()
+                .expect("Allow text")
+                .to_owned()
+        }
+    };
+
+    // When
+    let write_and_delete = allow_of("/discoverable/file.md").await;
+    let write_only = allow_of("/private/file.md").await;
+    let root = allow_of("/").await;
+
+    // Then
+    assert_eq!(
+        write_and_delete,
+        "OPTIONS, GET, HEAD, PUT, PROPPATCH, MKCOL, COPY, DELETE, MOVE"
+    );
+    assert_eq!(
+        write_only,
+        "OPTIONS, GET, HEAD, PUT, PROPPATCH, MKCOL, COPY"
+    );
+    // The root is a collection that holds no bytes: nothing to write there.
+    assert_eq!(root, "OPTIONS, PROPFIND");
+}
+
+#[tokio::test]
+async fn a_read_only_grant_advertises_no_write_method() {
+    // Given
+    let storage = Arc::new(memory_storage([]).await);
+    let app = build_router(state_with_policies(
+        storage,
+        BTreeMap::from([(
+            "private".to_string(),
+            policy(Who::SignedIn, &[Verb::Read, Verb::List]),
+        )]),
+    ));
+    let mut request = request("OPTIONS", "/private/file.md");
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {ALICE_TOKEN}").parse().expect("header"),
+    );
+
+    // When
+    let response = app.oneshot(request).await.expect("options");
+
+    // Then
+    assert_eq!(
+        response.headers().get("allow").expect("Allow"),
+        "OPTIONS, GET, HEAD, PROPFIND"
+    );
 }
