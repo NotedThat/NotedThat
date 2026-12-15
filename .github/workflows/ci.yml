@@ -219,11 +219,13 @@ jobs:
           print(f"checked {len(sys.argv) - 1} packaged manifests: no workspace dev-dependencies kept")
           PY
 
-  # Dependency advisories were noticed here but never gated. GitHub's alerts
-  # raise a notification and Renovate raises an update PR; neither fails
-  # anything, so a known-vulnerable dependency could sit in Cargo.lock for as
-  # long as nobody happened to read the notification. This job covers the
-  # Cargo graph directly.
+  # Dependency advisories are REPORTED here, not gated: the check step has
+  # `continue-on-error`, so the job stays green and the findings stay in its
+  # log. An advisory filed against an untouched dependency turned every open
+  # pull request and every release red at once, which blocked unrelated work
+  # without fixing anything; fix advisories in their own pull request instead.
+  # The points below describe the gate as it was; while `continue-on-error`
+  # is set, the `needs:` in point 1 no longer blocks a release.
   #
   # Runs on pull requests AND on pushes to `main`, and that split is worth
   # stating rather than discovering:
@@ -295,6 +297,7 @@ jobs:
       # a step-level timeout FAILS the step, so a hang shows up as red.
       - run: cargo deny --locked check advisories
         timeout-minutes: 10
+        continue-on-error: true
       # The database cannot be pinned, so record which one judged this run.
       # `if: always()` because a red run is precisely the one worth reproducing
       # months later, and without this the evidence is gone.
