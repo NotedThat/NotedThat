@@ -504,12 +504,13 @@ fn map_put_error(
     bucket: &str,
     if_match: bool,
 ) -> StorageError {
-    if let SdkError::ServiceError(inner) = err {
-        match inner.raw().status().as_u16() {
-            412 => return StorageError::PreconditionFailed,
-            409 => return conditional_conflict("put_object"),
-            _ => {}
-        }
+    if let SdkError::ServiceError(inner) = err
+        && inner.raw().status().as_u16() == 412
+    {
+        return StorageError::PreconditionFailed;
+    }
+    if is_conditional_conflict_sdk(err) {
+        return conditional_conflict("put_object");
     }
     if is_no_such_bucket_sdk(err) {
         return bucket_not_found(bucket);
@@ -550,12 +551,13 @@ fn map_copy_error(
     bucket: &str,
     source_key: &str,
 ) -> StorageError {
-    if let SdkError::ServiceError(inner) = err {
-        match inner.raw().status().as_u16() {
-            412 => return StorageError::PreconditionFailed,
-            409 => return conditional_conflict("copy_object"),
-            _ => {}
-        }
+    if let SdkError::ServiceError(inner) = err
+        && inner.raw().status().as_u16() == 412
+    {
+        return StorageError::PreconditionFailed;
+    }
+    if is_conditional_conflict_sdk(err) {
+        return conditional_conflict("copy_object");
     }
     if is_no_such_bucket_sdk(err) {
         return bucket_not_found(bucket);
@@ -1083,6 +1085,16 @@ where
     R: std::fmt::Debug,
 {
     matches!(err.code(), Some("NoSuchKey" | "NotFound"))
+}
+
+/// Check whether an SDK error is S3's "a concurrent conditional write is in flight".
+/// Keyed on the code, not the status: another `409` is not known to be retryable.
+fn is_conditional_conflict_sdk<E, R>(err: &SdkError<E, R>) -> bool
+where
+    E: ProvideErrorMetadata,
+    R: std::fmt::Debug,
+{
+    matches!(err.code(), Some("ConditionalRequestConflict"))
 }
 
 /// Check whether an SDK error says the bucket itself does not exist.
