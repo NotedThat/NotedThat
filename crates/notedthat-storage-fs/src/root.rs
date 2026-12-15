@@ -332,6 +332,46 @@ mod tests {
         assert!(kb.exists(), "the knowledge base directory itself stays");
     }
 
+    /// The sweep deletes on a name match, so it must stay inside the trees it
+    /// owns: never through a symlink, and never at the root's top level.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_sweep_follows_no_symlink_and_leaves_the_top_level_alone() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let kb = dir.path().join("nt-default-notes");
+        std::fs::create_dir_all(&kb).expect("create dir");
+
+        let behind_dir_link = outside.path().join(".notedthat-tmp-outside");
+        let behind_file_link = outside.path().join("target.md");
+        let top_level = dir.path().join(".notedthat-tmp-top");
+        for kept in [&behind_dir_link, &behind_file_link, &top_level] {
+            std::fs::write(kept, b"kept").expect("write file");
+        }
+        let file_link = kb.join(".notedthat-tmp-link");
+        symlink(outside.path(), kb.join("linked")).expect("link directory");
+        symlink(&behind_file_link, &file_link).expect("link file");
+
+        let _lock = open_root(&FsConfig::new(dir.path().to_path_buf()))
+            .await
+            .expect("root should be usable");
+
+        for kept in [&behind_dir_link, &behind_file_link, &top_level] {
+            assert_eq!(
+                std::fs::read(kept).expect("kept file"),
+                b"kept",
+                "{}",
+                kept.display()
+            );
+        }
+        assert!(
+            std::fs::symlink_metadata(&file_link).is_ok(),
+            "a temp-named symlink is not a leftover"
+        );
+    }
+
     #[tokio::test]
     async fn a_second_process_is_refused_by_name() {
         let dir = tempfile::tempdir().expect("tempdir");
