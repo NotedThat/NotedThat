@@ -33,7 +33,7 @@ cargo fmt --all -- --check
 # Dependency advisories (mirrors CI)
 cargo deny --locked check advisories
 
-# GHSA/OSV advisories (mirrors the scheduled advisories.yml run; see "Dependency advisories")
+# GHSA/OSV advisories (what the disabled advisories.yml workflow ran; see "Dependency advisories")
 osv-scanner scan source --lockfile Cargo.lock
 
 # Alerting rules: config, syntax and unit tests (mirrors CI; see "Alerting rules")
@@ -345,20 +345,17 @@ or the arm64 build breaks in a way amd64 never reveals.
 ## Dependency advisories
 
 The `advisories` job in `ci.yml` checks the committed `Cargo.lock` against the
-[RustSec advisory database](https://rustsec.org/) and fails the build on any **vulnerability**,
+[RustSec advisory database](https://rustsec.org/) and reports any **vulnerability**,
 **unsound**, **unmaintained** or **yanked** crate anywhere in the dependency graph, transitive ones
-included. A green run means no advisory matches the tree except those listed, with a reason, in
-`deny.toml`'s `ignore`.
+included, except those listed, with a reason, in `deny.toml`'s `ignore`.
 
-It runs on pull requests and on pushes to `main`, and `advisories.yml` runs the same check on a
-weekday schedule so an advisory filed while the repository is quiet does not wait for the next
-push. The `ci.yml` job gates every release: `release-plz-release` and `release-plz-pr` both
-`needs:` it, so a red advisory run on `main` blocks the tag, the crates.io publish and the image
-until it is green again. Unblock it on `main`, not in whichever pull request happened to be open:
-take the fix the advisory names (update `Cargo.lock`), or, when no fixed version exists or the
-affected code never ships, add an `ignore` entry to `deny.toml` with a reason, a link and a
-revisit date (see below). The scheduled `advisories.yml` run is no gate of its own; it only surfaces a
-finding while `main` is quiet. The job's comment in `ci.yml` explains the split.
+It runs on pull requests and on pushes to `main`, but it **reports rather than gates**: the check
+step has `continue-on-error`, so findings appear in the job's log while the job stays green, and it
+neither fails the build nor blocks a release. Read the log. Fix a finding in its own pull request,
+not in whichever one happened to be open: take the fix the advisory names (update `Cargo.lock`),
+or, when no fixed version exists or the affected code never ships, add an `ignore` entry to
+`deny.toml` with a reason, a link and a revisit date (see below). The scheduled `advisories.yml`
+workflow is disabled. The job's comment in `ci.yml` explains the history.
 
 Same command CI runs, same config, no flags to remember:
 
@@ -410,7 +407,7 @@ and why `unsound` covers the whole graph; those are decisions, not defaults.
 
 cargo-deny reads only RustSec, so an advisory filed only in GitHub's database (GHSA) never reaches
 it. `advisories.yml` therefore also runs [osv-scanner](https://google.github.io/osv-scanner/)
-against `Cargo.lock` on the same weekday schedule and on demand. OSV merges RustSec and GHSA, so
+against `Cargo.lock`; that workflow is currently disabled, so run it locally. OSV merges RustSec and GHSA, so
 this run sees everything cargo-deny sees plus the GHSA-only findings. Like the cargo-deny run there,
 it gates nothing.
 

@@ -224,8 +224,9 @@ jobs:
   # log. An advisory filed against an untouched dependency turned every open
   # pull request and every release red at once, which blocked unrelated work
   # without fixing anything; fix advisories in their own pull request instead.
-  # The points below describe the gate as it was; while `continue-on-error`
-  # is set, the `needs:` in point 1 no longer blocks a release.
+  # The points below describe the gate as it was. While `continue-on-error`
+  # is set, the `needs:` in point 1 no longer blocks a release, and point 3's
+  # scheduled `advisories.yml` workflow is disabled.
   #
   # Runs on pull requests AND on pushes to `main`, and that split is worth
   # stating rather than discovering:
@@ -293,8 +294,9 @@ jobs:
       # The timeout is a tripwire on a hung advisory-database fetch, not a
       # budget on the check, which takes about a second. It sits on the step,
       # not the job, because a job-level timeout CANCELS the job, and a
-      # cancelled dependency silently SKIPS the release jobs that `needs:` it;
-      # a step-level timeout FAILS the step, so a hang shows up as red.
+      # cancelled dependency silently SKIPS the release jobs that `needs:` it.
+      # With `continue-on-error`, a step that times out leaves the job green;
+      # a hang shows only as the timeout in the step's log.
       - run: cargo deny --locked check advisories
         timeout-minutes: 10
         continue-on-error: true
@@ -708,9 +710,10 @@ jobs:
     needs: [test, clippy, fmt, docker-build, integration-test, advisories, release-plz-release]
     # `!cancelled()` is what lets this run after a failed release; without it a
     # failed `needs:` skips the job. The result check keeps the rest of the
-    # gate: release-plz-release itself only runs once test, clippy, fmt, docker,
-    # the integration suite and the advisories check have passed, so it is
-    # `skipped` whenever any of them failed, and this job stays skipped with it.
+    # gate: release-plz-release itself only runs once test, clippy, fmt, docker
+    # and the integration suite have passed (the advisories job only reports,
+    # so it is always green), so it is `skipped` whenever any of them failed,
+    # and this job stays skipped with it.
     if: >-
       !cancelled()
       && github.event_name == 'push'
