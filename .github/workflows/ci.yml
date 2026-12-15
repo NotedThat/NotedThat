@@ -219,11 +219,14 @@ jobs:
           print(f"checked {len(sys.argv) - 1} packaged manifests: no workspace dev-dependencies kept")
           PY
 
-  # Dependency advisories were noticed here but never gated. GitHub's alerts
-  # raise a notification and Renovate raises an update PR; neither fails
-  # anything, so a known-vulnerable dependency could sit in Cargo.lock for as
-  # long as nobody happened to read the notification. This job covers the
-  # Cargo graph directly.
+  # Dependency advisories are REPORTED here, not gated: the check step has
+  # `continue-on-error`, so the job stays green on findings and they stay in
+  # its log. An advisory filed against an untouched dependency turned every open
+  # pull request and every release red at once, which blocked unrelated work
+  # without fixing anything; fix advisories in their own pull request instead.
+  # The points below describe the gate as it was. While `continue-on-error`
+  # is set, the `needs:` in point 1 no longer blocks a release, and point 3's
+  # scheduled `advisories.yml` workflow is disabled.
   #
   # Runs on pull requests AND on pushes to `main`, and that split is worth
   # stating rather than discovering:
@@ -291,10 +294,12 @@ jobs:
       # The timeout is a tripwire on a hung advisory-database fetch, not a
       # budget on the check, which takes about a second. It sits on the step,
       # not the job, because a job-level timeout CANCELS the job, and a
-      # cancelled dependency silently SKIPS the release jobs that `needs:` it;
-      # a step-level timeout FAILS the step, so a hang shows up as red.
+      # cancelled dependency silently SKIPS the release jobs that `needs:` it.
+      # With `continue-on-error`, a step that times out leaves the job green;
+      # a hang shows only as the timeout in the step's log.
       - run: cargo deny --locked check advisories
         timeout-minutes: 10
+        continue-on-error: true
       # The database cannot be pinned, so record which one judged this run.
       # `if: always()` because a red run is precisely the one worth reproducing
       # months later, and without this the evidence is gone.
@@ -706,8 +711,10 @@ jobs:
     # `!cancelled()` is what lets this run after a failed release; without it a
     # failed `needs:` skips the job. The result check keeps the rest of the
     # gate: release-plz-release itself only runs once test, clippy, fmt, docker,
-    # the integration suite and the advisories check have passed, so it is
-    # `skipped` whenever any of them failed, and this job stays skipped with it.
+    # the integration suite and the advisories job have passed (that job only
+    # reports, so it stays green on findings, but a failure in any other of
+    # its steps still turns it red), so it is `skipped` whenever any of them
+    # failed, and this job stays skipped with it.
     if: >-
       !cancelled()
       && github.event_name == 'push'
