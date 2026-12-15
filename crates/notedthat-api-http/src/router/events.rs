@@ -15,8 +15,8 @@
 use std::convert::Infallible;
 use std::time::{Duration, SystemTime};
 
-use super::extract::KbRequest;
-use axum::extract::{Query, Request, State};
+use super::extract::{ApiQuery, KbRequest};
+use axum::extract::{Request, State};
 use axum::http::header::{CACHE_CONTROL, HeaderName, HeaderValue};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -270,7 +270,7 @@ where
 )]
 pub(super) async fn subscribe_events(
     State(state): State<AppState>,
-    Query(query): Query<EventsQuery>,
+    ApiQuery(query): ApiQuery<EventsQuery>,
     kb: KbRequest,
     req: Request,
 ) -> Result<Response, ApiErrorResponse> {
