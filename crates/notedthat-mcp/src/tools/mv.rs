@@ -80,7 +80,7 @@ pub(super) async fn run(
 
     let del_url = client.api_v1_url(&["knowledgebases", kb.as_str(), from.as_str()]);
     let mut del_req = client.authorized(client.http.delete(del_url));
-    if let Some(etag) = source_etag {
+    if let Some(etag) = &source_etag {
         del_req = del_req.header("If-Match", etag);
     }
     let deleted = match del_req.send().await {
@@ -90,18 +90,29 @@ pub(super) async fn run(
     match deleted {
         Ok(()) => {}
         // The source is now newer than the copy: deleting it by hand would
-        // lose the newer version, so the way through is to move again.
+        // lose the newer version, so the way through is to move again. The
+        // stale copy goes first: a create-only move refuses an existing `to`.
         Err(McpToolError::PreconditionFailed) => {
             let msg = format!(
-                "MOVE not completed: source changed after it was copied, so {} was not deleted and {} holds the older version; run move again to copy the current source",
-                args.from, args.to
+                "MOVE not completed: source changed after it was copied, so {} was not deleted and {} holds the older version; delete {}, then run move again to copy the current source",
+                args.from, args.to, args.to
             );
             return Err(McpToolError::InvalidRequest(msg).into());
         }
+        // Whether the delete landed, or the source changed meanwhile, is not
+        // known here, so the advice pins the delete to the version copied.
         Err(error) => {
+            let pin = source_etag.map_or_else(
+                || "after checking it still matches the destination".to_string(),
+                |etag| {
+                    format!(
+                        "with delete and if_match {etag}, which refuses a source that changed since"
+                    )
+                },
+            );
             let msg = format!(
-                "MOVE partially completed: destination created at {} but source deletion failed: {}; manually remove source at {}",
-                args.to, error, args.from
+                "MOVE partially completed: destination created at {} but source deletion failed: {}; remove source at {} {}",
+                args.to, error, args.from, pin
             );
             return Err(McpToolError::InternalError(msg).into());
         }
@@ -279,7 +290,11 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/v1/knowledgebases/notes/a.md"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"x".to_vec()))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("ETag", "\"etag1\"")
+                    .set_body_bytes(b"x".to_vec()),
+            )
             .mount(&server)
             .await;
         Mock::given(method("PUT"))
@@ -306,6 +321,9 @@ mod tests {
         assert!(msg.contains("MOVE partially completed"), "message: {msg}");
         assert!(msg.contains("a.md"), "message: {msg}");
         assert!(msg.contains("b.md"), "message: {msg}");
+        // The source may have changed since the copy: the advice is a delete
+        // pinned to the copied version, never an unconditional one.
+        assert!(msg.contains("if_match \"etag1\""), "message: {msg}");
         assert!(!msg.contains("SECRET_REQ"), "request_id leaked: {msg}");
     }
 
@@ -352,6 +370,12 @@ mod tests {
         assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
         assert!(error.message.contains("source changed"), "{error:?}");
         assert!(!error.message.contains("remove source"), "{error:?}");
+        // A create-only move refuses an existing destination, so the stale
+        // copy has to go before the retry.
+        assert!(
+            error.message.contains("delete b.md, then run move again"),
+            "{error:?}"
+        );
         server.verify().await;
     }
 
@@ -392,6 +416,11 @@ mod tests {
         assert!(msg.contains("MOVE partially completed"), "message: {msg}");
         assert!(msg.contains("a.md"), "message: {msg}");
         assert!(msg.contains("b.md"), "message: {msg}");
+        // No ETag on the source, so there is nothing to pin a delete to.
+        assert!(
+            msg.contains("still matches the destination"),
+            "message: {msg}"
+        );
     }
 
     #[tokio::test]
