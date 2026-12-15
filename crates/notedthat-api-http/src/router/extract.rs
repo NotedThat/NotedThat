@@ -6,7 +6,7 @@ use crate::authz::KbAccess;
 use crate::error::{ApiError, ApiErrorResponse};
 use crate::middleware::extract_request_id;
 use crate::state::AppState;
-use axum::extract::{FromRequestParts, Path};
+use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::request::Parts;
 use axum::http::{Extensions, HeaderMap};
 use notedthat_core::{ConditionalHeaders, Error as CoreError, EventSource, ObjectPath, Verb};
@@ -139,6 +139,29 @@ impl<T: serde::de::DeserializeOwned + Send> FromRequestParts<AppState> for ApiPa
     ) -> Result<Self, ApiErrorResponse> {
         let Path(value) =
             Path::<T>::from_request_parts(parts, state)
+                .await
+                .map_err(|rejection| ApiErrorResponse {
+                    error: ApiError::Core(CoreError::InvalidInput {
+                        message: rejection.body_text(),
+                    }),
+                    request_id: extract_request_id(&parts.extensions),
+                })?;
+        Ok(Self(value))
+    }
+}
+
+/// Axum's `Query`, with its rejection in the API's envelope instead of plain text.
+pub(crate) struct ApiQuery<T>(pub T);
+
+impl<T: serde::de::DeserializeOwned + Send> FromRequestParts<AppState> for ApiQuery<T> {
+    type Rejection = ApiErrorResponse;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, ApiErrorResponse> {
+        let Query(value) =
+            Query::<T>::from_request_parts(parts, state)
                 .await
                 .map_err(|rejection| ApiErrorResponse {
                     error: ApiError::Core(CoreError::InvalidInput {

@@ -1,12 +1,12 @@
 //! Knowledgebase-level routes: list KBs and list objects within a KB.
 
-use super::extract::KbRequest;
+use super::extract::{ApiQuery, KbRequest};
 use crate::authz::{ScanScope, effective_prefix, visible_in_listing};
 use crate::error::{ApiError, ApiErrorResponse};
 use crate::middleware::extract_request_id;
 use crate::state::AppState;
 use axum::Json;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Request, State};
 use axum::response::IntoResponse;
 use notedthat_core::{
     KbDetails, KbSlug, KeyFilter, ListResponse, ObjectMeta, Storage, StorageError, Verb,
@@ -151,7 +151,7 @@ pub(super) async fn list_kbs(
 )]
 pub(super) async fn list_objects(
     State(state): State<AppState>,
-    Query(q): Query<ListQuery>,
+    ApiQuery(q): ApiQuery<ListQuery>,
     kb: KbRequest,
 ) -> Result<impl IntoResponse, ApiErrorResponse> {
     let err = &kb.err();

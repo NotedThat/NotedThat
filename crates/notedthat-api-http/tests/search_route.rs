@@ -427,6 +427,29 @@ async fn test17_internal_search_error_returns_500() {
     assert_error_envelope(&json, "internal_error");
 }
 
+/// A query string that does not deserialize is rejected before the handler
+/// runs too, and must use the same envelope (#591).
+#[tokio::test]
+async fn a_bad_query_string_answers_the_error_envelope() {
+    for uri in [
+        format!("/api/v1/knowledgebases/{KB}?limit=abc"),
+        format!("/api/v1/knowledgebases/{KB}/events?prefix=a&prefix=b"),
+    ] {
+        let request = Request::builder()
+            .uri(&uri)
+            .header(auth_header().0, auth_header().1)
+            .body(Body::empty())
+            .unwrap();
+        let resp = make_app().oneshot(request).await.unwrap();
+
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_json_content_type(&resp);
+        let json = response_json(resp).await;
+        assert_error_envelope(&json, "invalid_request");
+        assert_ne!(json["request_id"], "", "{uri}");
+    }
+}
+
 /// Axum rejects a capture that is not UTF-8 before the handler runs; the
 /// rejection must still use the error envelope, not Axum's plain text.
 #[tokio::test]

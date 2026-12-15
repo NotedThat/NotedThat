@@ -257,7 +257,9 @@ x-request-id: 0193f6c5-1234-7890-abcd-1234567890ab
 
 ## Error response shape
 
-All error responses use the same JSON envelope:
+All error responses use the same JSON envelope, with three exceptions that carry no body: the
+`416` in the table below, the `404` for a path under `/api/v1` that is no route at all, and the
+`405` for a method a route does not serve.
 
 ```json
 {
