@@ -220,8 +220,8 @@ jobs:
           PY
 
   # Dependency advisories are REPORTED here, not gated: the check step has
-  # `continue-on-error`, so the job stays green and the findings stay in its
-  # log. An advisory filed against an untouched dependency turned every open
+  # `continue-on-error`, so the job stays green on findings and they stay in
+  # its log. An advisory filed against an untouched dependency turned every open
   # pull request and every release red at once, which blocked unrelated work
   # without fixing anything; fix advisories in their own pull request instead.
   # The points below describe the gate as it was. While `continue-on-error`
@@ -710,10 +710,11 @@ jobs:
     needs: [test, clippy, fmt, docker-build, integration-test, advisories, release-plz-release]
     # `!cancelled()` is what lets this run after a failed release; without it a
     # failed `needs:` skips the job. The result check keeps the rest of the
-    # gate: release-plz-release itself only runs once test, clippy, fmt, docker
-    # and the integration suite have passed (the advisories job only reports,
-    # so it is always green), so it is `skipped` whenever any of them failed,
-    # and this job stays skipped with it.
+    # gate: release-plz-release itself only runs once test, clippy, fmt, docker,
+    # the integration suite and the advisories job have passed (that job only
+    # reports, so it stays green on findings, but a failure in any other of
+    # its steps still turns it red), so it is `skipped` whenever any of them
+    # failed, and this job stays skipped with it.
     if: >-
       !cancelled()
       && github.event_name == 'push'

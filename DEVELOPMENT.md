@@ -350,8 +350,8 @@ The `advisories` job in `ci.yml` checks the committed `Cargo.lock` against the
 included, except those listed, with a reason, in `deny.toml`'s `ignore`.
 
 It runs on pull requests and on pushes to `main`, but it **reports rather than gates**: the check
-step has `continue-on-error`, so findings appear in the job's log while the job stays green, and it
-neither fails the build nor blocks a release. Read the log. Fix a finding in its own pull request,
+step has `continue-on-error`, so findings appear in the job's log while the job stays green, and a
+finding neither fails the build nor blocks a release. Read the log. Fix a finding in its own pull request,
 not in whichever one happened to be open: take the fix the advisory names (update `Cargo.lock`),
 or, when no fixed version exists or the affected code never ships, add an `ignore` entry to
 `deny.toml` with a reason, a link and a revisit date (see below). The scheduled `advisories.yml`
