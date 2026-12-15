@@ -1033,6 +1033,14 @@ impl Config {
                 ),
             });
         }
+        if webdav_username.contains(':') {
+            return Err(Error::Config {
+                message: format!(
+                    "{} must not contain ':' (HTTP Basic cannot carry it)",
+                    setting(WEBDAV_USERNAME_ENV)
+                ),
+            });
+        }
 
         let webdav_password = cli.webdav_password.ok_or_else(|| Error::Config {
             message: format!("{} is required", setting(WEBDAV_PASSWORD_ENV)),
@@ -1857,6 +1865,14 @@ mod tests {
                 .to_string()
                 .contains("NOTEDTHAT_WEBDAV_USERNAME")
         );
+    }
+
+    #[test]
+    fn test_webdav_username_with_colon_rejected() {
+        let result = parse_config(&[("NOTEDTHAT_WEBDAV_USERNAME", Some("team:notes"))]);
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("NOTEDTHAT_WEBDAV_USERNAME"), "{message}");
+        assert!(message.contains("':'"), "{message}");
     }
 
     #[test]
