@@ -48,6 +48,11 @@ pub(super) struct Pending {
     prefixes: HashMap<(KbSlug, String), Instant>,
     /// Individual objects needing a look.
     keys: HashMap<(KbSlug, ObjectPath), Instant>,
+    /// How many `prefixes` and `keys` entries each knowledge base holds, kept in
+    /// step by [`Self::added`] and [`Self::dropped`] so that asking costs a lookup
+    /// instead of a scan of both maps on every event the kernel reports. A
+    /// knowledge base with none has no entry.
+    counts: HashMap<KbSlug, usize>,
     /// Whether work has been traded down to a full pass since this was last reported.
     overflowed: bool,
     capacity: usize,
@@ -78,17 +83,23 @@ impl Pending {
     /// force full passes on quiet ones — expensive, correct, and very hard to diagnose
     /// from the `FS_WATCH_RESCAN` line, which names only the pass it caused.
     fn len_for(&self, kb: &KbSlug) -> usize {
-        usize::from(self.whole.contains_key(kb))
-            + self
-                .prefixes
-                .keys()
-                .filter(|(pending, _)| pending == kb)
-                .count()
-            + self
-                .keys
-                .keys()
-                .filter(|(pending, _)| pending == kb)
-                .count()
+        usize::from(self.whole.contains_key(kb)) + self.counts.get(kb).copied().unwrap_or(0)
+    }
+
+    /// Record one new `prefixes` or `keys` entry for `kb`.
+    fn added(&mut self, kb: &KbSlug) {
+        *self.counts.entry(kb.clone()).or_default() += 1;
+    }
+
+    /// Record `gone` `prefixes` or `keys` entries of `kb` having been removed.
+    fn dropped(&mut self, kb: &KbSlug, gone: usize) {
+        let Some(count) = self.counts.get_mut(kb) else {
+            return;
+        };
+        *count = count.saturating_sub(gone);
+        if *count == 0 {
+            self.counts.remove(kb);
+        }
     }
 
     /// Ask for a whole knowledge base to be re-examined.
@@ -99,6 +110,7 @@ impl Pending {
     pub(super) fn whole_kb(&mut self, kb: &KbSlug, now: Instant) {
         self.prefixes.retain(|(pending, _), _| pending != kb);
         self.keys.retain(|(pending, _), _| pending != kb);
+        self.counts.remove(kb);
         self.whole.insert(kb.clone(), now);
     }
 
@@ -109,15 +121,21 @@ impl Pending {
         if self.covered(kb, &prefix) {
             return;
         }
+        // Both `retain`s only ever drop entries of `kb`, so the difference in
+        // size is what `kb` lost.
+        let before = self.prefixes.len() + self.keys.len();
         self.prefixes
             .retain(|(pending_kb, pending), _| pending_kb != kb || !pending.starts_with(&prefix));
         self.keys
             .retain(|(pending_kb, key), _| pending_kb != kb || !key.as_str().starts_with(&prefix));
+        self.dropped(kb, before - (self.prefixes.len() + self.keys.len()));
         if self.at_capacity(kb) {
             self.whole_kb(kb, now);
             return;
         }
-        self.prefixes.insert((kb.clone(), prefix), now);
+        if self.prefixes.insert((kb.clone(), prefix), now).is_none() {
+            self.added(kb);
+        }
     }
 
     /// Ask for one object to be re-examined.
@@ -132,7 +150,11 @@ impl Pending {
             self.whole_kb(kb, now);
             return;
         }
-        self.keys.insert((kb.clone(), key), now);
+        // A repeated report replaces the entry to defer its deadline; only a new
+        // one counts.
+        if self.keys.insert((kb.clone(), key), now).is_none() {
+            self.added(kb);
+        }
     }
 
     /// Whether a broader pending pass already covers `path`.
@@ -187,6 +209,7 @@ impl Pending {
         for entry in settled {
             self.prefixes.remove(&entry);
             let (kb, prefix) = entry;
+            self.dropped(&kb, 1);
             out.push(FsSignal::Prefix { kb, prefix });
         }
 
@@ -199,6 +222,7 @@ impl Pending {
         for entry in settled {
             self.keys.remove(&entry);
             let (kb, key) = entry;
+            self.dropped(&kb, 1);
             out.push(FsSignal::Changed { kb, key });
         }
 
@@ -230,6 +254,77 @@ mod tests {
     /// Later than any deadline set at `base`.
     fn later(base: Instant) -> Instant {
         base + Duration::from_millis(500)
+    }
+
+    /// What `len_for` answered before it kept a count: a scan of both maps.
+    fn scanned_len(pending: &Pending, kb: &KbSlug) -> usize {
+        usize::from(pending.whole.contains_key(kb))
+            + pending.prefixes.keys().filter(|(of, _)| of == kb).count()
+            + pending.keys.keys().filter(|(of, _)| of == kb).count()
+    }
+
+    /// The count is only worth having if it never disagrees with the maps: too
+    /// high and a quiet knowledge base is escalated, too low and it never is.
+    #[test]
+    fn the_count_tracks_the_maps_through_every_kind_of_change() {
+        let now = Instant::now();
+        let other = KbSlug::try_new("other").expect("slug");
+        let mut pending = Pending::new(64);
+        let agree = |pending: &Pending, after: &str| {
+            for kb in [&kb(), &other] {
+                assert_eq!(pending.len_for(kb), scanned_len(pending, kb), "{after}");
+            }
+        };
+
+        pending.key(&kb(), key("a.md"), now);
+        pending.key(&kb(), key("a.md"), now);
+        pending.key(&kb(), key("top/b.md"), now);
+        pending.key(&other, key("top/c.md"), now);
+        agree(&pending, "keys, one of them reported twice");
+
+        pending.prefix(&kb(), "top/sub/".to_owned(), now);
+        pending.prefix(&kb(), "top/".to_owned(), now);
+        pending.prefix(&kb(), "top/".to_owned(), now);
+        agree(&pending, "a prefix swallowing a prefix and a key");
+        assert_eq!(pending.len_for(&kb()), 2, "a.md and top/");
+        assert_eq!(
+            pending.len_for(&other),
+            1,
+            "another knowledge base's key stays"
+        );
+
+        pending.whole_kb(&other, now);
+        agree(&pending, "a whole pass");
+
+        pending.take_settled(later(now), settle());
+        agree(&pending, "everything settled");
+        assert!(
+            pending.counts.is_empty(),
+            "no entry is kept for an empty knowledge base"
+        );
+    }
+
+    /// Capacity is about what is pending now, not what ever was: work that has
+    /// settled frees its room.
+    #[test]
+    fn settled_work_frees_its_capacity() {
+        let now = Instant::now();
+        let mut pending = Pending::new(3);
+        for round in 0..2 {
+            for name in ["a.md", "b.md", "c.md"] {
+                pending.key(&kb(), key(name), now);
+            }
+            assert!(!pending.take_overflowed(), "round {round} fits exactly");
+            assert_eq!(pending.take_settled(later(now), settle()).len(), 3);
+        }
+
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            pending.key(&kb(), key(name), now);
+        }
+        assert!(
+            pending.take_overflowed(),
+            "one more than capacity trades down"
+        );
     }
 
     #[test]
