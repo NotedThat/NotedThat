@@ -9,11 +9,12 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use notedthat_core::Error;
 use notedthat_core::setting::config_error;
+use notedthat_core::{BUCKET_NAME_PREFIX, Error};
 
+use crate::commit::prune_empty_dirs;
 use crate::config::{FS_ALLOW_LOSSY_NAMES_ENV, FS_ROOT_ENV, FsConfig};
-use crate::layout::{LOCK_FILE, META_DIR};
+use crate::layout::{LOCK_FILE, META_DIR, TEMP_PREFIX};
 
 /// An exclusive claim on a storage root, held for the life of the process.
 ///
@@ -91,7 +92,68 @@ fn open_root_blocking(config: &FsConfig) -> Result<RootLock, Error> {
         ))
     })?;
 
-    claim(canonical)
+    let lock = claim(canonical)?;
+    // Only now: before the claim a temp file may belong to another live process.
+    sweep_temp_leftovers(lock.root());
+    Ok(lock)
+}
+
+/// Remove the temp files a hard kill left mid-write, and the directories that held
+/// nothing else.
+///
+/// The root is exclusively ours and nothing has written yet, so every file named
+/// with [`TEMP_PREFIX`] under a knowledge base or the metadata tree is a leftover.
+/// Nothing else would ever remove it, and its directory keeps that name occupied
+/// as a directory (see [`prune_empty_dirs`]). Best-effort: an entry that cannot be
+/// read or removed is skipped, never a reason to refuse startup.
+fn sweep_temp_leftovers(root: &Path) {
+    let Ok(tops) = std::fs::read_dir(root) else {
+        return;
+    };
+    let (mut files, mut bytes) = (0_u64, 0_u64);
+    for top in tops.flatten() {
+        let name = top.file_name();
+        let ours = name == META_DIR || name.to_string_lossy().starts_with(BUCKET_NAME_PREFIX);
+        if ours && top.file_type().is_ok_and(|kind| kind.is_dir()) {
+            sweep_dir(&top.path(), &top.path(), &mut files, &mut bytes);
+        }
+    }
+    if files > 0 {
+        tracing::warn!(
+            root = %root.display(),
+            files,
+            bytes,
+            "removed temp files left behind by an unclean stop"
+        );
+    }
+}
+
+/// One level of [`sweep_temp_leftovers`]. `DirEntry::file_type` does not follow
+/// symlinks, so a linked directory is never walked and a linked file never removed.
+fn sweep_dir(dir: &Path, stop: &Path, files: &mut u64, bytes: &mut u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut removed = false;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            sweep_dir(&path, stop, files, bytes);
+        } else if kind.is_file() && entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX) {
+            let size = entry.metadata().map_or(0, |metadata| metadata.len());
+            if std::fs::remove_file(&path).is_ok() {
+                *files += 1;
+                *bytes += size;
+                removed = true;
+            }
+        }
+    }
+    if removed {
+        prune_empty_dirs(dir, stop);
+    }
 }
 
 /// Write and fsync a private temp file, the same probe the staging directory uses.
@@ -234,6 +296,40 @@ mod tests {
             .expect("root should be usable");
         assert!(lock.root().exists());
         assert!(dir.path().join(".notedthat-meta").is_dir());
+    }
+
+    /// A hard kill mid-write leaves its temp file behind; nothing else ever
+    /// removes it, and its directory keeps a key's name occupied (#576).
+    #[tokio::test]
+    async fn crash_leftovers_are_swept_and_real_objects_are_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kb = dir.path().join("nt-default-notes");
+        let meta = dir.path().join(".notedthat-meta/nt-default-notes");
+        for sub in [kb.join("a"), kb.join("b"), meta.join("a")] {
+            std::fs::create_dir_all(sub).expect("create dir");
+        }
+        let leftovers = [
+            kb.join("a/.notedthat-tmp-x"),
+            kb.join("b/.notedthat-tmp-y"),
+            meta.join("a/.notedthat-tmp-z"),
+        ];
+        for leftover in &leftovers {
+            std::fs::write(leftover, b"partial").expect("write leftover");
+        }
+        let real = kb.join("b/real.md");
+        std::fs::write(&real, b"kept").expect("write object");
+
+        let _lock = open_root(&FsConfig::new(dir.path().to_path_buf()))
+            .await
+            .expect("root should be usable");
+
+        for leftover in &leftovers {
+            assert!(!leftover.exists(), "{} survived", leftover.display());
+        }
+        assert!(!kb.join("a").exists(), "a directory emptied by the sweep");
+        assert!(!meta.join("a").exists(), "its metadata twin");
+        assert_eq!(std::fs::read(&real).expect("real object"), b"kept");
+        assert!(kb.exists(), "the knowledge base directory itself stays");
     }
 
     #[tokio::test]
