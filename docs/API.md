@@ -754,12 +754,13 @@ Each object in the array has:
 {
   "key": "notes/2024/jan.md",
   "size": 1234,
-  "last_modified": "2024-01-15T10:30:00Z",
-  "content_type": "text/markdown"
+  "last_modified": 1705314600,
+  "content_type": "text/markdown",
+  "etag": "\"d41d8cd98f00b204e9800998ecf8427e\""
 }
 ```
 
-`last_modified` and `content_type` may be absent if the backend doesn't return them.
+`last_modified` is a Unix timestamp in seconds (UTC). `last_modified`, `content_type` and `etag` may be absent if the backend doesn't return them.
 
 `truncated` is `true` when there are more objects beyond the returned set.
 
@@ -785,8 +786,9 @@ curl -H "Authorization: Bearer $TOKEN" \
     {
       "key": "2024/jan.md",
       "size": 512,
-      "last_modified": "2024-01-15T10:30:00Z",
-      "content_type": "text/markdown"
+      "last_modified": 1705314600,
+      "content_type": "text/markdown",
+      "etag": "\"d41d8cd98f00b204e9800998ecf8427e\""
     }
   ],
   "truncated": false,
