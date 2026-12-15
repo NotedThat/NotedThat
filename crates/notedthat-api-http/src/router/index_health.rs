@@ -18,7 +18,7 @@ use notedthat_core::{Verb, unix_to_rfc3339};
 use notedthat_indexer::{IndexFailure, IndexState, KbHealthSnapshot, ReconcileSummary};
 use serde::Serialize;
 
-use super::openapi::{Forbidden, KbPath, NotFound, Unauthorized};
+use super::openapi::{BadRequest, Forbidden, KbPath, NotFound, Unauthorized};
 
 /// One knowledge base's search-index health.
 #[derive(Serialize, utoipa::ToSchema)]
@@ -140,6 +140,7 @@ struct ReconcileView {
     responses(
         (status = 200, description = "The index's health.", body = IndexHealthResponse,
             headers(("Cache-Control" = String, description = "`no-store`"))),
+        (status = 400, response = BadRequest),
         (status = 401, response = Unauthorized),
         (status = 403, response = Forbidden),
         (status = 404, response = NotFound),
