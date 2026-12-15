@@ -243,7 +243,7 @@ impl S3Storage {
             .body(ByteStream::from_static(PROBE_BODY))
             .send()
             .await
-            .map_err(|e| map_put_error(&e, bucket))?;
+            .map_err(|e| map_put_error(&e, bucket, false))?;
         record_version(wrote, stored.version_id());
         let etag = stored.e_tag().unwrap_or_default().to_owned();
         let altered = altered_etag(&etag);
@@ -313,7 +313,7 @@ impl S3Storage {
             Err(SdkError::ServiceError(e)) if e.raw().status().as_u16() == 501 => {
                 Ok(Answer::Unsupported)
             }
-            Err(e) => Err(map_put_error(&e, bucket)),
+            Err(e) => Err(map_put_error(&e, bucket, false)),
         }
     }
 }
@@ -497,20 +497,37 @@ fn map_head_error(
     }
 }
 
+/// `if_match` says whether the request carried `If-Match`: only then does a `404`
+/// mean the object it named is gone, which is that precondition failing.
 fn map_put_error(
     err: &SdkError<aws_sdk_s3::operation::put_object::PutObjectError>,
     bucket: &str,
+    if_match: bool,
 ) -> StorageError {
     if let SdkError::ServiceError(inner) = err
         && inner.raw().status().as_u16() == 412
     {
         return StorageError::PreconditionFailed;
     }
+    if is_conditional_conflict_sdk(err) {
+        return conditional_conflict("put_object");
+    }
     if is_no_such_bucket_sdk(err) {
         return bucket_not_found(bucket);
     }
+    if if_match && is_not_found_sdk(err) {
+        return StorageError::PreconditionFailed;
+    }
 
     storage_other(format!("S3 put_object error: {err}"))
+}
+
+/// S3's `409 ConditionalRequestConflict`: a concurrent conditional write was in
+/// flight and S3 asks for the request to be retried.
+fn conditional_conflict(operation: &str) -> StorageError {
+    StorageError::BackendUnavailable {
+        message: format!("S3 {operation}: a concurrent conditional write is in progress"),
+    }
 }
 
 fn map_delete_error(
@@ -538,6 +555,9 @@ fn map_copy_error(
         && inner.raw().status().as_u16() == 412
     {
         return StorageError::PreconditionFailed;
+    }
+    if is_conditional_conflict_sdk(err) {
+        return conditional_conflict("copy_object");
     }
     if is_no_such_bucket_sdk(err) {
         return bucket_not_found(bucket);
@@ -845,6 +865,7 @@ impl Storage for S3Storage {
         if let Some(value) = content_type {
             req = req.content_type(value);
         }
+        let has_if_match = conditionals.if_match.is_some();
         if let Some(value) = conditionals.if_match {
             req = req.if_match(value);
         }
@@ -860,7 +881,7 @@ impl Storage for S3Storage {
         let resp = req
             .send()
             .await
-            .map_err(|error| map_put_error(&error, &bucket))?;
+            .map_err(|error| map_put_error(&error, &bucket, has_if_match))?;
         info!(bucket = %bucket, key = %key, "object stored");
         Ok(PutOutcome {
             etag: resp.e_tag().map(str::to_string),
@@ -1064,6 +1085,16 @@ where
     R: std::fmt::Debug,
 {
     matches!(err.code(), Some("NoSuchKey" | "NotFound"))
+}
+
+/// Check whether an SDK error is S3's "a concurrent conditional write is in flight".
+/// Keyed on the code, not the status: another `409` is not known to be retryable.
+fn is_conditional_conflict_sdk<E, R>(err: &SdkError<E, R>) -> bool
+where
+    E: ProvideErrorMetadata,
+    R: std::fmt::Debug,
+{
+    matches!(err.code(), Some("ConditionalRequestConflict"))
 }
 
 /// Check whether an SDK error says the bucket itself does not exist.
