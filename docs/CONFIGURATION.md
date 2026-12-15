@@ -75,7 +75,7 @@ are missing or invalid.
 | Variable | Flag | Type | Description | Example |
 |----------|------|------|-------------|---------|
 | `NOTEDTHAT_API_TOKEN` | `--api-token` | string (non-empty) | The deployment's own Bearer token — the *service token*. Accepted on every surface, bound by the manifest's rules like any credential, and the only principal that reaches `.notedthat`. Identity-provider users authenticate with their own tokens instead (see [OIDC authentication](#oidc-authentication)). | `s3cr3t-token` |
-| `NOTEDTHAT_WEBDAV_USERNAME` | `--webdav-username` | string (non-empty) | HTTP Basic auth username the WebDAV surface accepts. Resolves to the same service-token principal as `NOTEDTHAT_API_TOKEN`; WebDAV also accepts `Bearer`. Required and must not be empty. | `webdav-user` |
+| `NOTEDTHAT_WEBDAV_USERNAME` | `--webdav-username` | string (non-empty) | HTTP Basic auth username the WebDAV surface accepts. Resolves to the same service-token principal as `NOTEDTHAT_API_TOKEN`; WebDAV also accepts `Bearer`. Required and must not be empty. Must not contain `:`, which HTTP Basic cannot carry in a user name; such a value refuses startup. | `webdav-user` |
 | `NOTEDTHAT_WEBDAV_PASSWORD` | `--webdav-password` | string (non-empty) | HTTP Basic auth password for the WebDAV listener. Required and must not be empty. | (use a strong random value) |
 | `NOTEDTHAT_KBS` | `--kbs` | comma-separated slugs | One or more knowledge base slugs to declare. Each slug must match `[a-z0-9-]{1,40}`. Duplicates are rejected. At least one slug is required. | `notes,scratch,work` |
 
