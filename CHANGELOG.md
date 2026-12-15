@@ -10,6 +10,34 @@ See [RELEASING.md](RELEASING.md) for the full versioning policy.
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/NotedThat/NotedThat/compare/v0.14.0...v0.15.0) - 2026-12-15
+
+### Added
+
+- *(mcp)* flag a read whose invalid UTF-8 was replaced
+
+### Fixed
+
+- *(storage-s3)* map a conditional put's 404 and 409 instead of answering 500 ([#628](https://github.com/NotedThat/NotedThat/pull/628))
+- *(storage-fs)* remove crash-leftover temp files when the root is opened
+- *(api-http)* answer a bad query string with the JSON error envelope
+- *(webdav)* advertise the write methods a caller holds in OPTIONS
+- *(webdav)* answer 400, not 413, when a PROPPATCH body cannot be read
+- *(mcp)* cap the search kb list at 64 and stop at the first failure
+- *(mcp)* tell move's caller to retry, not delete, a source that changed
+- *(server)* redact the embedder URL in config Debug
+- *(config)* [**breaking**] refuse a WebDAV username containing ':' at startup
+
+### Other
+
+- *(storage-fs)* count pending fs events per knowledge base instead of scanning
+- *(webdav)* replace the router's source-grep tests with a request test
+- *(openapi)* declare the 400 on the index health and reconcile routes
+- *(api-http)* drop the four DefaultBodyLimit layers no handler reads
+- *(api)* say queue.depth counts events being indexed as well as waiting
+- *(mcp)* read the write outcome in one helper for append, write and edit
+- *(mcp)* document the panics of the test-support client
+
 ## [0.14.0](https://github.com/NotedThat/NotedThat/compare/v0.12.3...v0.14.0) - 2026-11-11
 
 ### Added
