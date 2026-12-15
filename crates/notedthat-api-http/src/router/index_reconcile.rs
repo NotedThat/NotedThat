@@ -16,7 +16,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
-use super::openapi::{Conflict, Forbidden, KbPath, NotFound, Unauthorized};
+use super::openapi::{BadRequest, Conflict, Forbidden, KbPath, NotFound, Unauthorized};
 
 /// The `202` body: which knowledge base, and that the pass has started.
 #[derive(Serialize, utoipa::ToSchema)]
@@ -44,6 +44,7 @@ struct ReconcileStarted<'a> {
     responses(
         (status = 202, description = "The pass has started.", body = ReconcileStarted,
             headers(("Cache-Control" = String, description = "`no-store`"))),
+        (status = 400, response = BadRequest),
         (status = 401, response = Unauthorized),
         (status = 403, response = Forbidden),
         (status = 404, response = NotFound),
