@@ -109,6 +109,11 @@ pub struct ReadMeta {
     /// Last line of the returned slice (1-based inclusive); line reads only. One less
     /// than `line_start` for an insert point.
     pub line_end: Option<u64>,
+    /// Whether the bytes were not valid UTF-8, so `text` holds U+FFFD where they
+    /// were replaced — do not write this text back. A byte slice that cuts a
+    /// multi-byte character sets it too: widen the slice. For an object that is
+    /// not text at all, use `resources/read`.
+    pub lossy: bool,
 }
 
 impl ReadMeta {
@@ -139,6 +144,7 @@ impl ReadMeta {
             total_lines: None,
             line_start: None,
             line_end: None,
+            lossy: false,
         };
 
         if status != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -233,8 +239,11 @@ pub(super) async fn run(
         .await
         .map_err(McpError::from)?;
 
-    let meta = ReadMeta::from_response(status, &headers, bytes.len() as u64);
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let mut meta = ReadMeta::from_response(status, &headers, bytes.len() as u64);
+    let text = String::from_utf8_lossy(&bytes);
+    // `from_utf8_lossy` only allocates when it had to replace something.
+    meta.lossy = matches!(text, std::borrow::Cow::Owned(_));
+    let text = text.into_owned();
     // The text goes in both halves. MCP asks that `structuredContent` and
     // `content` be functionally equivalent: a host that prefers the structured
     // half once a tool declares an output schema would otherwise receive the
@@ -304,6 +313,22 @@ mod tests {
             total_lines: None,
             line_start: None,
             line_end: None,
+            lossy: false,
+        }
+    }
+
+    /// `lossy` says whether U+FFFD stands in for bytes that were not UTF-8 (#587).
+    #[tokio::test]
+    async fn lossy_is_set_only_when_invalid_utf8_was_replaced() {
+        for (body, lossy) in [(&b"caf\xE9"[..], true), ("café".as_bytes(), false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/knowledgebases/kb/file.md"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+                .mount(&server)
+                .await;
+            let result = run(&client(&server.uri()), file_args()).await.unwrap();
+            assert_eq!(meta_of(&result).lossy, lossy, "{body:?}");
         }
     }
 
@@ -369,6 +394,7 @@ mod tests {
                 total_lines: Some(20),
                 line_start: Some(1),
                 line_end: Some(5),
+                lossy: false,
             }
         );
         server.verify().await;

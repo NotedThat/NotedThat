@@ -614,6 +614,7 @@ mod resources_shared {
             "total_lines",
             "line_start",
             "line_end",
+            "lossy",
         ] {
             assert!(
                 properties.contains_key(field),

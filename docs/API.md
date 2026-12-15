@@ -2361,7 +2361,8 @@ Read an object, whole or by byte range or line range.
   "byte_end": 150,
   "total_lines": 20,
   "line_start": 1,
-  "line_end": 5
+  "line_end": 5,
+  "lossy": false
 }
 ```
 
@@ -2374,8 +2375,9 @@ Read an object, whole or by byte range or line range.
 | `total_bytes` | The whole object's size. |
 | `byte_start`, `byte_end` | The returned slice, `byte_end` exclusive. `byte_start` and `total_bytes` come from the header (for an insert point, `byte_start` from `X-Insert-Offset`); `byte_end` is `byte_start + bytes_returned`, from the body, which is believed over the header. A full read is `0` and `total_bytes`, set even when the response carried no `Content-Length`. |
 | `total_lines`, `line_start`, `line_end` | Line reads only: the object's line count and the returned lines (1-based, inclusive; `line_end = line_start - 1` for an insert point). `null` on byte and full reads. |
+| `lossy` | `true` when the bytes were not valid UTF-8, so `text` holds U+FFFD where they were replaced. Do not write such text back. A byte slice that cuts a multi-byte character sets it too: widen the slice. For an object that is not text at all, use `resources/read`. |
 
-Every field but `bytes_returned` is `null` when the backend did not say — nothing is invented. The tool declares this shape as its `outputSchema`.
+Every field but `bytes_returned` and `lossy` is `null` when the backend did not say — nothing is invented. The tool declares this shape as its `outputSchema`.
 
 **Byte range semantics**: MCP uses zero-based exclusive `byte_end`, while the HTTP `Range` header uses inclusive bounds. The MCP layer converts automatically: `byte_end=10` → `Range: bytes=0-9`.
 
