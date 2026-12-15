@@ -21,7 +21,6 @@ pub(super) async fn run(
 ) -> Result<CallToolResult, McpError> {
     let kb = parse_kb(&args.kb)?;
     let path = parse_object_path(&args.path, "path")?;
-    // NOTE: url::push() uses PATH_SEGMENT encoding and leaves : @ [ ] ^ | ! $ & ' ( ) * + , ; = and sub-delims unencoded; ObjectPath accepts these.
     let url = client.api_v1_url(&["knowledgebases", kb.as_str(), path.as_str()]);
 
     let mut req = client.authorized(client.http.delete(url));

@@ -1,12 +1,8 @@
-use super::args::{parse_kb, parse_object_path};
+use super::args::{parse_kb, parse_object_path, write_outcome};
 use crate::client::NotedThatClient;
-use crate::error::{McpToolError, map_response};
-use rmcp::{
-    ErrorData as McpError,
-    model::{CallToolResult, ContentBlock},
-};
+use rmcp::{ErrorData as McpError, model::CallToolResult};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AppendArgs {
@@ -19,12 +15,6 @@ pub struct AppendArgs {
     /// Optional `ETag` for optimistic concurrency. When omitted, the server
     /// obtains the current `ETag` internally — this is a true single round-trip.
     pub if_match: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct AppendResult {
-    etag: Option<String>,
-    location: Option<String>,
 }
 
 pub(super) async fn run(
@@ -44,22 +34,7 @@ pub(super) async fn run(
         req = req.header("If-Match", v);
     }
 
-    let resp = req.send().await.map_err(McpToolError::Transport)?;
-    let resp = map_response(resp).await.map_err(McpError::from)?;
-
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-    let location = resp
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-
-    let result = AppendResult { etag, location };
-    Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
+    write_outcome(req).await
 }
 
 #[cfg(test)]

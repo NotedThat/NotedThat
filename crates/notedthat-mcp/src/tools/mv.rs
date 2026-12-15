@@ -30,7 +30,6 @@ pub(super) async fn run(
         .into());
     }
 
-    // NOTE: url::push() uses PATH_SEGMENT encoding and leaves : @ [ ] ^ | ! $ & ' ( ) * + , ; = and sub-delims unencoded; ObjectPath accepts these.
     let get_url = client.api_v1_url(&["knowledgebases", kb.as_str(), from.as_str()]);
     let mut get_req = client.authorized(client.http.get(get_url));
     if let Some(ref if_match) = args.if_match {
