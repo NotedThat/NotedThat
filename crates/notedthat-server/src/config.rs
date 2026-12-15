@@ -1577,14 +1577,7 @@ impl std::fmt::Debug for Config {
             .field("storage", storage)
             .field("events", events)
             .field("log_format", log_format)
-            .field(
-                "qdrant",
-                // The indexer's `QdrantConfig` derives `Debug`, so its key is masked here.
-                &QdrantConfig {
-                    api_key: qdrant.api_key.as_ref().map(|_| "<redacted>".into()),
-                    ..qdrant.clone()
-                },
-            )
+            .field("qdrant", qdrant)
             .field("embedder", embedder)
             .field("index_concurrency", index_concurrency)
             .field("webdav_username", webdav_username)
@@ -1607,7 +1600,7 @@ impl std::fmt::Debug for Config {
 impl std::fmt::Debug for EmbedderConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self {
-            endpoint_url,
+            endpoint_url: _,
             model,
             api_key: _,
             dimensions,
@@ -1617,7 +1610,8 @@ impl std::fmt::Debug for EmbedderConfig {
             max_input_tokens,
         } = self;
         f.debug_struct("EmbedderConfig")
-            .field("endpoint_url", endpoint_url)
+            // The URL may carry a credential in its userinfo or query.
+            .field("endpoint_url", &self.endpoint_url_redacted())
             .field("model", model)
             .field("api_key", &"<redacted>")
             .field("dimensions", dimensions)
@@ -1644,6 +1638,8 @@ mod tests {
         config.webdav_password = "sentinel-webdav-password-71d2".into();
         config.embedder.api_key = "sentinel-embedding-key-71d2".into();
         config.qdrant.api_key = Some("sentinel-qdrant-key-71d2".into());
+        config.embedder.endpoint_url =
+            "https://u:sentinel-userinfo@gw.example/v1?api-key=sentinel-query".into();
 
         let printed = format!("{config:?}");
         assert!(!printed.contains("sentinel"), "{printed}");
