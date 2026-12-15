@@ -454,15 +454,15 @@ async fn test_put_md_with_octet_stream_stored_as_text_markdown() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. PUT 17 MiB body succeeds (no DefaultBodyLimit on WebDAV router)
+// 8. PUT 17 MiB body succeeds (the WebDAV router has no body size cap)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn test_put_17mib_body_succeeds() {
     let (handle, url, username, password) = start_webdav_server().await;
 
-    // 17 MiB > the 16 MiB DefaultBodyLimit used by the HTTP API router.
-    // The WebDAV router has NO DefaultBodyLimit, so this must succeed.
+    // 17 MiB > the 16 MiB cap the HTTP API handlers enforce in `read_bounded_body`.
+    // The WebDAV router has no body size cap, so this must succeed.
     let body_17mib = vec![b'x'; 17 * 1024 * 1024];
 
     let client = reqwest::Client::new();
@@ -478,7 +478,7 @@ async fn test_put_17mib_body_succeeds() {
     assert_eq!(
         resp.status(),
         StatusCode::CREATED,
-        "17 MiB PUT must return 201 (WebDAV router has no DefaultBodyLimit)"
+        "17 MiB PUT must return 201 (WebDAV router has no body size cap)"
     );
 
     handle.abort();
