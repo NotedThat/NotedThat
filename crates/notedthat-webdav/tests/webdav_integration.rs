@@ -1164,3 +1164,45 @@ async fn test_proppatch_of_a_missing_target_is_404_whatever_the_preconditions() 
 
     handle.abort();
 }
+
+// ---------------------------------------------------------------------------
+// GET of a collection never answers a generated HTML index
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_get_of_a_collection_is_not_an_html_index() {
+    let (handle, url, username, password) = start_webdav_server().await;
+    let client = reqwest::Client::new();
+    client
+        .put(format!("{url}/webdav/notes/folder/listed.md"))
+        .header("Authorization", basic_auth(&username, &password))
+        .body("x")
+        .send()
+        .await
+        .expect("PUT listed.md");
+
+    for collection in ["/webdav/notes/", "/webdav/notes/folder/"] {
+        let resp = client
+            .get(format!("{url}{collection}"))
+            .header("Authorization", basic_auth(&username, &password))
+            .send()
+            .await
+            .expect("GET collection");
+
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let body = resp.text().await.expect("body text");
+        // What dav-server answers a collection GET with autoindex off. With it
+        // on, this is `200 text/html` listing the collection.
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{collection}");
+        assert!(!content_type.contains("text/html"), "{collection}");
+        assert!(!body.contains("listed.md"), "{collection}: {body}");
+    }
+
+    handle.abort();
+}

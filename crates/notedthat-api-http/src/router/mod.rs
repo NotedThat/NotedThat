@@ -290,10 +290,9 @@ mod bounded_routes {
     /// the one thing that can escape the cap without anybody deciding it.
     ///
     /// A source-level check, because axum exposes no way to enumerate a
-    /// router's routes — the same bargain `notedthat-webdav`'s
-    /// `test_router_disables_autoindex` strikes. It fails when a route is
-    /// added beside the probes, which is exactly when someone should be made
-    /// to choose rather than to inherit.
+    /// router's routes. It fails when a route is added beside the probes,
+    /// which is exactly when someone should be made to choose rather than to
+    /// inherit.
     #[test]
     fn only_the_probes_are_outside() {
         let source = include_str!("mod.rs");
