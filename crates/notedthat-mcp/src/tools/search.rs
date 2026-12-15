@@ -26,6 +26,10 @@ use std::collections::HashSet;
 /// fired all at once; request order is kept regardless.
 const CONCURRENCY: usize = 8;
 
+/// The longest explicit `kb` list. A bound on what one call can fan out to,
+/// set well above the lists callers write by hand.
+const MAX_KBS: usize = 64;
+
 /// The tool's arguments. Unknown keys are refused, as the API refuses them
 /// (#125): `filter` for `filters`, or a misspelt filter field, is an
 /// `invalid_request` naming the key rather than a search that quietly ran
@@ -37,6 +41,7 @@ pub struct SearchArgs {
     /// `list_knowledgebases`). Omit, or pass `[]`, to search every knowledge
     /// base the caller may search.
     #[serde(default)]
+    #[schemars(length(max = 64))]
     pub kb: Vec<String>,
     /// The natural-language query, 1–8192 bytes.
     pub query: String,
@@ -154,14 +159,16 @@ pub(super) async fn run(
         .iter()
         .map(|slug| search_one(client, slug, &body))
         .collect();
-    let answers: Vec<_> = futures::stream::iter(searches)
-        .buffered(CONCURRENCY)
-        .collect()
-        .await;
+    let mut answers = futures::stream::iter(searches).buffered(CONCURRENCY);
 
-    let mut results = Vec::with_capacity(answers.len());
+    let mut results = Vec::with_capacity(selection.slugs().len());
     let mut skipped = Vec::new();
-    for (slug, answer) in selection.slugs().iter().zip(answers) {
+    // Answers are taken as they come, in request order, so the first failure
+    // returns at once and the searches not yet started never run.
+    for slug in selection.slugs() {
+        let Some(answer) = answers.next().await else {
+            break;
+        };
         match (answer, &selection) {
             (Ok(resp), _) => results.push(KbResults {
                 kb: slug.clone(),
@@ -192,6 +199,13 @@ pub(super) async fn run(
 async fn select(client: &NotedThatClient, kb: Vec<String>) -> Result<Selection, McpError> {
     if kb.is_empty() {
         return Ok(Selection::All(client.list_kb_slugs().await?));
+    }
+    if kb.len() > MAX_KBS {
+        return Err(McpToolError::InvalidRequest(format!(
+            "kb lists {} knowledge bases; at most {MAX_KBS} may be named in one call",
+            kb.len()
+        ))
+        .into());
     }
     let mut seen = HashSet::with_capacity(kb.len());
     if let Some(duplicate) = kb.iter().find(|slug| !seen.insert(slug.as_str())) {
@@ -570,6 +584,56 @@ mod tests {
         let out = output(result);
         assert_eq!(kb_order(&out), refs);
         assert_eq!(out["results"][n - 1]["hits"][0]["kb"], slugs[n - 1]);
+    }
+
+    #[tokio::test]
+    async fn a_kb_list_over_the_cap_is_refused_before_any_request() {
+        // Given: a server that must not be asked anything
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"hits": []})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let slugs: Vec<String> = (0..=MAX_KBS).map(|i| format!("kb{i}")).collect();
+        let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+
+        // When: one more knowledge base than the cap is named
+        let error = run(&client(&server.uri()), args(&refs, "q", None))
+            .await
+            .unwrap_err();
+
+        // Then: invalid_request naming the cap, no HTTP call made, and the
+        // schema tells a client the same bound up front
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains("64"), "{}", error.message);
+        let schema = serde_json::to_value(schemars::schema_for!(SearchArgs)).unwrap();
+        assert_eq!(schema["properties"]["kb"]["maxItems"], MAX_KBS);
+    }
+
+    #[tokio::test]
+    async fn an_explicit_list_stops_at_the_first_failure() {
+        // Given: twenty knowledge bases, none of which exists
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": "not_found", "message": "no such knowledge base", "request_id": "r"
+            })))
+            .mount(&server)
+            .await;
+        let slugs: Vec<String> = (0..20).map(|i| format!("kb{i}")).collect();
+        let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+
+        // When: all of them are named in one call
+        let error = run(&client(&server.uri()), args(&refs, "q", None))
+            .await
+            .unwrap_err();
+
+        // Then: the first one's refusal is the answer, and the searches not
+        // yet started when it arrived never ran
+        assert!(error.message.contains("\"kb0\""), "{}", error.message);
+        let sent = server.received_requests().await.unwrap().len();
+        assert!(sent <= CONCURRENCY, "{sent} requests for one failure");
     }
 
     #[test]
