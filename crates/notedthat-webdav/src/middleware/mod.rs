@@ -40,19 +40,7 @@ pub async fn intercept_options(req: Request, next: Next) -> Response {
         // only anonymous ones: access rules bind the credential holder too, so
         // `Allow` has to describe what *this* caller may do rather than what the
         // protocol supports.
-        let allow = req.extensions().get::<DavAllow>().map_or_else(
-            || "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY".to_string(),
-            |access| {
-                let mut methods = vec!["OPTIONS"];
-                if access.content {
-                    methods.extend(["GET", "HEAD"]);
-                }
-                if access.propfind {
-                    methods.push("PROPFIND");
-                }
-                methods.join(", ")
-            },
-        );
+        let allow = DavAllow::header(req.extensions().get::<DavAllow>().copied());
         if let Ok(value) = HeaderValue::from_str(&allow) {
             headers.insert("allow", value);
         }
@@ -69,13 +57,11 @@ pub async fn intercept_options(req: Request, next: Next) -> Response {
 pub async fn intercept_lock_unlock(req: Request, next: Next) -> Response {
     let method = req.method().as_str();
     if method == "LOCK" || method == "UNLOCK" {
+        let allow = DavAllow::header(req.extensions().get::<DavAllow>().copied());
         let mut response = (StatusCode::METHOD_NOT_ALLOWED, "").into_response();
-        response.headers_mut().insert(
-            "allow",
-            HeaderValue::from_static(
-                "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY",
-            ),
-        );
+        if let Ok(value) = HeaderValue::from_str(&allow) {
+            response.headers_mut().insert("allow", value);
+        }
         return response;
     }
     next.run(req).await

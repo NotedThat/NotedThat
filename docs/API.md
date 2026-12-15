@@ -1904,7 +1904,7 @@ See `SPECIFICATIONS.md` D40 for the full normative path validation rules.
 
 | Method | Status codes | Notes |
 |--------|-------------|-------|
-| `OPTIONS` | 204 | `DAV: 1` (Class 1 only). `Allow` header lists all supported methods. |
+| `OPTIONS` | 204 | `DAV: 1` (Class 1 only). `Allow` lists the methods this caller's grants cover at this path: `GET, HEAD` for `read`, `PROPFIND` for `list`, `PUT, PROPPATCH, MKCOL, COPY` for `write`, `DELETE` for `delete`, `MOVE` for `write` and `delete`. It goes by grants, not by whether the path is a file or a folder. |
 | `HEAD` | 200 | Returns metadata without body. |
 | `GET` | 200, 206 | Supports `Range` header for partial content. |
 | `PROPFIND` | 207 | Depth 0 and 1 supported. **Depth: infinity, and a missing Depth header, return 403** with `<D:propfind-finite-depth/>` on a collection (see below); a file answers them as `Depth: 0`. A `Depth: 1` listing the backend cannot complete answers **503** when the backend is unavailable and **500** for any other storage error, rather than a `207` showing the collection empty; the body is empty and the cause is logged at `ERROR` under the response's `x-request-id`. One past the object cap answers `507` (see below). |

@@ -16,13 +16,61 @@ const AUTH_GUIDANCE: &str = "valid credentials are required; anonymous access is
 where the knowledge base's access rules grant it, and invalid credentials are not treated as \
 anonymous.";
 
-/// Which read methods a target permits, cached for `OPTIONS` to report.
+/// Which methods a target permits this caller, cached for `OPTIONS` to report.
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent grants, one per verb, not the states of one machine"
+)]
 pub(crate) struct DavAllow {
     /// `GET` and `HEAD` are permitted somewhere at this target.
     pub(crate) content: bool,
     /// `PROPFIND` is permitted at this target.
     pub(crate) propfind: bool,
+    /// The caller holds `write` at this target.
+    pub(crate) write: bool,
+    /// The caller holds `delete` at this target.
+    pub(crate) delete: bool,
+}
+
+impl DavAllow {
+    /// The `Allow` header for a caller holding `allow`, or — with none — every
+    /// method the surface implements.
+    ///
+    /// The grouping follows [`verbs_for_method`]: `MOVE` needs both `write` and
+    /// `delete`, and everything else that mutates needs `write`. `Allow` cannot
+    /// tell a file from a folder without asking storage, so it names what the
+    /// grants cover, not what this particular URL will accept.
+    pub(crate) fn header(allow: Option<Self>) -> String {
+        let Self {
+            content,
+            propfind,
+            write,
+            delete,
+        } = allow.unwrap_or(Self {
+            content: true,
+            propfind: true,
+            write: true,
+            delete: true,
+        });
+        let mut methods = vec!["OPTIONS"];
+        if content {
+            methods.extend(["GET", "HEAD"]);
+        }
+        if propfind {
+            methods.push("PROPFIND");
+        }
+        if write {
+            methods.extend(["PUT", "PROPPATCH", "MKCOL", "COPY"]);
+        }
+        if delete {
+            methods.push("DELETE");
+        }
+        if write && delete {
+            methods.push("MOVE");
+        }
+        methods.join(", ")
+    }
 }
 
 fn challenge(request_id: &str) -> Response {
@@ -139,6 +187,11 @@ pub async fn basic_auth_middleware(
         content: !matches!(target, DavTarget::Root)
             && allows(&state, &target, &principal, Verb::Read),
         propfind: allows(&state, &target, &principal, Verb::List),
+        // Nothing is written to or deleted from the root either.
+        write: !matches!(target, DavTarget::Root)
+            && allows(&state, &target, &principal, Verb::Write),
+        delete: !matches!(target, DavTarget::Root)
+            && allows(&state, &target, &principal, Verb::Delete),
     };
 
     let authorized = if verbs.is_empty() {
