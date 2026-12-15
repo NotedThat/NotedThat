@@ -2458,7 +2458,7 @@ Delete an object. Idempotent — deleting a non-existent object returns success.
 
 #### `move`
 
-Move/rename an object within a knowledge base. **Non-atomic** in v1: implemented as GET source → PUT destination → DELETE source. If DELETE fails after PUT succeeds, a descriptive error is returned and the source must be removed manually.
+Move/rename an object within a knowledge base. **Non-atomic** in v1: implemented as GET source → PUT destination → DELETE source. If DELETE fails after PUT succeeds, a descriptive error is returned. When it failed because the source changed after it was copied (`invalid_request`, "source changed"), the source is the newer version and was not deleted: run `move` again. For any other failure the two objects are identical and the source must be removed manually.
 
 **Arguments**: `kb` (string), `from` (string), `to` (string), `if_match?` (string ETag on source)
 

@@ -83,13 +83,28 @@ pub(super) async fn run(
     if let Some(etag) = source_etag {
         del_req = del_req.header("If-Match", etag);
     }
-    let del_resp = del_req.send().await.map_err(McpToolError::Transport)?;
-    if let Err(error) = map_response(del_resp).await {
-        let msg = format!(
-            "MOVE partially completed: destination created at {} but source deletion failed: {}; manually remove source at {}",
-            args.to, error, args.from
-        );
-        return Err(McpToolError::InternalError(msg).into());
+    let deleted = match del_req.send().await {
+        Ok(del_resp) => map_response(del_resp).await.map(drop),
+        Err(error) => Err(McpToolError::Transport(error)),
+    };
+    match deleted {
+        Ok(()) => {}
+        // The source is now newer than the copy: deleting it by hand would
+        // lose the newer version, so the way through is to move again.
+        Err(McpToolError::PreconditionFailed) => {
+            let msg = format!(
+                "MOVE not completed: source changed after it was copied, so {} was not deleted and {} holds the older version; run move again to copy the current source",
+                args.from, args.to
+            );
+            return Err(McpToolError::InvalidRequest(msg).into());
+        }
+        Err(error) => {
+            let msg = format!(
+                "MOVE partially completed: destination created at {} but source deletion failed: {}; manually remove source at {}",
+                args.to, error, args.from
+            );
+            return Err(McpToolError::InternalError(msg).into());
+        }
     }
 
     Ok(CallToolResult::success(vec![ContentBlock::text(format!(
@@ -333,11 +348,50 @@ mod tests {
 
         let error = run(&c, args).await.unwrap_err();
 
-        assert!(
-            error.message.contains("MOVE partially completed"),
-            "unexpected error: {error:?}"
-        );
+        // The source is the newer version: the caller must not be told to delete it.
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(error.message.contains("source changed"), "{error:?}");
+        assert!(!error.message.contains("remove source"), "{error:?}");
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_never_answers_still_names_both_paths() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/knowledgebases/notes/a.md"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"x".to_vec()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v1/knowledgebases/notes/b.md"))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+        // No DELETE mock would answer 404, which is a response; a delay past
+        // the client's timeout is a send that fails.
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(204).set_delay(std::time::Duration::from_secs(60)))
+            .mount(&server)
+            .await;
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let mut c = client(&server.uri());
+        c.http = http;
+        let args = MoveArgs {
+            kb: "notes".into(),
+            from: "a.md".into(),
+            to: "b.md".into(),
+            if_match: None,
+        };
+
+        let msg = run(&c, args).await.unwrap_err().message.to_string();
+
+        assert!(msg.contains("MOVE partially completed"), "message: {msg}");
+        assert!(msg.contains("a.md"), "message: {msg}");
+        assert!(msg.contains("b.md"), "message: {msg}");
     }
 
     #[tokio::test]
