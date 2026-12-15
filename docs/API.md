@@ -2393,16 +2393,18 @@ Create or update an object. Content is UTF-8 text in v1 (binary not supported).
 
 **Response**: `{ "etag": string|null, "location": string|null }`
 
-#### edit
+#### `edit`
 
-Edit an object by replacing or inserting a line range.
+Edit an object by replacing lines or bytes. Give exactly one pair: `line_start` and `line_end` (line mode), or `byte_start` and `byte_end` (byte mode). Sending neither pair, half a pair or both pairs is refused.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `kb` | string | Yes | Knowledge base slug |
 | `path` | string | Yes | Object path |
-| `line_start` | integer | Yes | First line to replace (1-based inclusive) |
-| `line_end` | integer | Yes | Last line to replace (1-based). Set to `line_start - 1` for an insert point. |
+| `line_start` | integer | One pair | First line to replace (1-based inclusive). Requires `line_end`; not with `byte_*`. |
+| `line_end` | integer | One pair | Last line to replace (1-based inclusive). Requires `line_start`. Set to `line_start - 1` for an insert point. |
+| `byte_start` | integer | One pair | First byte to replace (0-based inclusive). Requires `byte_end`; not with `line_*`. |
+| `byte_end` | integer | One pair | End byte to replace (0-based **exclusive**). Requires `byte_start` and must exceed it: byte mode has no insert (zero-width range). |
 | `content` | string | Yes | Replacement content |
 | `if_match` | string | Yes | ETag from a prior read (required for OCC) |
 
@@ -2410,7 +2412,7 @@ Returns: `{ "etag": "<new-etag>", "location": "<path>" }`
 
 ---
 
-#### append
+#### `append`
 
 Append content to the end of an object — single round-trip, no prior `HEAD` needed.
 
