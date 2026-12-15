@@ -205,3 +205,69 @@ async fn a_read_only_grant_advertises_no_write_method() {
         "OPTIONS, GET, HEAD, PROPFIND"
     );
 }
+
+/// `delete` without `write` advertises `DELETE` alone: `MOVE` needs both.
+#[tokio::test]
+async fn a_delete_grant_without_write_advertises_delete_but_not_move() {
+    // Given
+    let storage = Arc::new(memory_storage([]).await);
+    let app = build_router(state_with_policies(
+        storage,
+        BTreeMap::from([(
+            "private".to_string(),
+            policy(Who::SignedIn, &[Verb::Read, Verb::Delete]),
+        )]),
+    ));
+    let mut request = request("OPTIONS", "/private/file.md");
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {ALICE_TOKEN}").parse().expect("header"),
+    );
+
+    // When
+    let response = app.oneshot(request).await.expect("options");
+
+    // Then
+    assert_eq!(
+        response.headers().get("allow").expect("Allow"),
+        "OPTIONS, GET, HEAD, DELETE"
+    );
+}
+
+/// The `405` for `LOCK` and `UNLOCK` carries the caller's own `Allow`, not
+/// every method the surface implements.
+#[tokio::test]
+async fn a_refused_lock_or_unlock_advertises_the_methods_the_caller_holds() {
+    // Given: both methods need `write` to get past the access check
+    let storage = Arc::new(memory_storage([]).await);
+    let app = build_router(state_with_policies(
+        storage,
+        BTreeMap::from([(
+            "private".to_string(),
+            policy(Who::SignedIn, &[Verb::Read, Verb::Write]),
+        )]),
+    ));
+
+    for method in ["LOCK", "UNLOCK"] {
+        let mut request = request(method, "/private/file.md");
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {ALICE_TOKEN}").parse().expect("header"),
+        );
+
+        // When
+        let response = app.clone().oneshot(request).await.expect("response");
+
+        // Then
+        assert_eq!(
+            response.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method}"
+        );
+        assert_eq!(
+            response.headers().get("allow").expect("Allow"),
+            "OPTIONS, GET, HEAD, PUT, PROPPATCH, MKCOL, COPY",
+            "{method}"
+        );
+    }
+}
