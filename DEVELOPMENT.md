@@ -502,10 +502,12 @@ comment saying why.
 10. Binaries belong in the `notedthat` distribution crate, not in a new one — it is the
     only package with `[package.metadata.dist] dist = true`, and one cargo-dist app per
     workspace keeps the release to one archive and one installer per target.
-11. Bootstrap it on crates.io **before** merging: Trusted Publishing cannot create a new
-    crate, and `cargo publish` verifies against the registry, so a crate cannot be
-    bootstrapped until its dependencies are published at the same version. See
-    [RELEASING.md](RELEASING.md#3-bootstrap-publish-first-time-only).
+11. Bootstrap it on crates.io **after** merging, in this order: merge the new crate, merge
+    the release PR, then run **Publish crate (initial)** for it and trigger the rest of
+    the release. Trusted Publishing cannot create a new crate, and `cargo publish`
+    verifies against the registry, so the crate cannot be bootstrapped until the release
+    PR has published its dependencies at the same version. See
+    [RELEASING.md](RELEASING.md#adding-a-crate-to-the-workspace) for the full sequence.
 
 The `Wait for crates.io to index` step in `ci.yml` needs no edit — it derives the crate
 list from `cargo metadata`.
