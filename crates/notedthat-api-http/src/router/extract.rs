@@ -34,7 +34,10 @@ impl Requires for Delete {
 pub(crate) struct ObjectRequest<V> {
     pub path: ObjectPath,
     pub access: KbAccess,
-    pub conditionals: ConditionalHeaders,
+    /// The request's precondition headers, or why they cannot be carried (#585).
+    /// Each handler answers the error at its own point, so a `413` or `428` it
+    /// decides first still wins over this `400`.
+    pub conditionals: Result<ConditionalHeaders, CoreError>,
     pub source: EventSource,
     pub request_id: String,
     _verb: PhantomData<V>,

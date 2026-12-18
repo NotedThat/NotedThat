@@ -1,5 +1,5 @@
 use super::super::extract::{Delete, ObjectRequest, Write};
-use super::super::helpers::{object_location, read_bounded_body};
+use super::super::helpers::{object_location, read_bounded_body, reject_declared_oversize};
 use crate::error::{ApiError, ApiErrorResponse};
 use crate::state::AppState;
 use axum::body::Body;
@@ -51,6 +51,9 @@ pub(in crate::router) async fn put_object(
     body: Request,
 ) -> Result<Response, ApiErrorResponse> {
     let err = &req.err();
+    // A declared oversize is `413` before the preconditions are looked at.
+    reject_declared_oversize(body.headers(), state.max_body_size).map_err(err)?;
+    let conditionals = req.conditionals.map_err(|e| err(ApiError::Core(e)))?;
     let content_type = body
         .headers()
         .get("content-type")
@@ -71,7 +74,7 @@ pub(in crate::router) async fn put_object(
         &req.path,
         body_bytes,
         content_type.as_deref(),
-        req.conditionals,
+        conditionals,
     )
     .await
     .map_err(|e| err(ApiError::from(e)))?;
@@ -120,12 +123,13 @@ pub(in crate::router) async fn delete_object(
     req: ObjectRequest<Delete>,
 ) -> Result<Response, ApiErrorResponse> {
     let err = &req.err();
+    let conditionals = req.conditionals.map_err(|e| err(ApiError::Core(e)))?;
     notedthat_write::commit_delete(
         state.storage.as_ref(),
         &state.sinks(req.source),
         req.access.kb(),
         &req.path,
-        req.conditionals,
+        conditionals,
     )
     .await
     .map_err(|e| err(ApiError::from(e)))?;

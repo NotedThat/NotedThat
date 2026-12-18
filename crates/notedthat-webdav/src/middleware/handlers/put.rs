@@ -51,7 +51,9 @@ pub(crate) async fn handle_put(state: WebDavState, req: Request) -> Response {
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let conditionals = ConditionalHeaders::from_header_map(req.headers());
+    let Ok(conditionals) = ConditionalHeaders::from_header_map(req.headers()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let Ok(expected_len) = content_length(req.headers()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };

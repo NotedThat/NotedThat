@@ -3289,3 +3289,178 @@ async fn a_bad_cursor_is_the_clients_mistake() {
         "the standard error envelope carries a request id: {body}"
     );
 }
+
+// ─── Unreadable or repeated precondition headers (#585) ─────────────────────
+
+/// A validator with a byte outside visible ASCII: well-formed HTTP, but no `ETag`.
+const UNREADABLE: &[u8] = b"\"stale-\xff\"";
+
+fn unreadable() -> header::HeaderValue {
+    header::HeaderValue::from_bytes(UNREADABLE).expect("bytes 0x80-0xFF are a valid value")
+}
+
+async fn get_text(app: axum::Router, path: &str) -> (StatusCode, String) {
+    let resp = app
+        .oneshot(authed_request(
+            "GET",
+            format!("/api/v1/knowledgebases/{KB}/{path}"),
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+/// Send `method` to `path` with the extra header lines `headers`.
+async fn send_with_headers(
+    app: axum::Router,
+    method: &str,
+    path: &str,
+    headers: Vec<(header::HeaderName, header::HeaderValue)>,
+    body: &str,
+) -> axum::response::Response {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1/knowledgebases/{KB}/{path}"))
+        .header(auth().0, auth().1);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    app.oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_unreadable_if_match_is_refused_not_dropped() {
+    for method in ["PUT", "DELETE"] {
+        let a = app();
+        assert_eq!(
+            put_text(a.clone(), KB, "guarded.md", "v1").await,
+            StatusCode::CREATED
+        );
+        let resp = send_with_headers(
+            a.clone(),
+            method,
+            "guarded.md",
+            vec![(header::IF_MATCH, unreadable())],
+            "v2-should-not-land",
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{method}");
+        assert_eq!(response_json(resp).await["error"], "invalid_request");
+        assert_eq!(
+            get_text(a, "guarded.md").await,
+            (StatusCode::OK, "v1".to_string()),
+            "{method}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_if_match_is_refused() {
+    let a = app();
+    assert_eq!(
+        put_text(a.clone(), KB, "guarded.md", "v1").await,
+        StatusCode::CREATED
+    );
+    let resp = send_with_headers(
+        a.clone(),
+        "PUT",
+        "guarded.md",
+        vec![
+            (
+                header::IF_MATCH,
+                header::HeaderValue::from_static("\"stale\""),
+            ),
+            (header::IF_MATCH, header::HeaderValue::from_static("*")),
+        ],
+        "v2-should-not-land",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        get_text(a, "guarded.md").await,
+        (StatusCode::OK, "v1".to_string())
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_if_none_match_on_get_is_refused() {
+    let a = app();
+    assert_eq!(
+        put_text(a.clone(), KB, "read.md", "v1").await,
+        StatusCode::CREATED
+    );
+    let resp = send_with_headers(
+        a,
+        "GET",
+        "read.md",
+        vec![(header::IF_NONE_MATCH, unreadable())],
+        "",
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// RFC 6585 §3: a missing `If-Match` is `428` whatever else is wrong.
+#[tokio::test]
+async fn a_missing_if_match_stays_428_beside_an_unreadable_if_none_match() {
+    let cases = [
+        ("PATCH", "pre.md", Some("bytes 0-0/*"), "X"),
+        (
+            "POST",
+            "replace/pre.md",
+            None,
+            r#"{"old_string":"v1","new_string":"v2"}"#,
+        ),
+    ];
+    for (method, path, content_range, body) in cases {
+        let a = app();
+        assert_eq!(
+            put_text(a.clone(), KB, "pre.md", "v1").await,
+            StatusCode::CREATED
+        );
+        let mut headers = vec![(header::IF_NONE_MATCH, unreadable())];
+        match content_range {
+            Some(range) => headers.push((
+                header::CONTENT_RANGE,
+                header::HeaderValue::from_static(range),
+            )),
+            None => headers.push((
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/json"),
+            )),
+        }
+        let resp = send_with_headers(a, method, path, headers, body).await;
+        assert_eq!(resp.status(), StatusCode::PRECONDITION_REQUIRED, "{method}");
+    }
+}
+
+/// A declared oversize body is `413` before an unreadable `If-Match` is looked at.
+#[tokio::test]
+async fn an_oversized_declared_body_stays_413_beside_an_unreadable_if_match() {
+    for (method, path, content_length) in [
+        ("PATCH", "too-big.md", "5"),
+        ("POST", "replace/too-big.md", "5000"),
+        ("PUT", "too-big.md", "5"),
+    ] {
+        let resp = send_with_headers(
+            app_with_max_body_size(4),
+            method,
+            path,
+            vec![
+                (header::IF_MATCH, unreadable()),
+                (
+                    header::CONTENT_LENGTH,
+                    header::HeaderValue::from_static(content_length),
+                ),
+            ],
+            "x",
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE, "{method}");
+    }
+}

@@ -59,7 +59,9 @@ pub(crate) async fn handle_proppatch(state: WebDavState, req: Request) -> Respon
     let Ok(if_header) = IfHeader::from_headers(req.headers()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let conditionals = ConditionalHeaders::from_header_map(req.headers());
+    let Ok(conditionals) = ConditionalHeaders::from_header_map(req.headers()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
 
     // The target must exist; an object carries the ETag the preconditions compare.
     let etag = match &target {

@@ -154,7 +154,9 @@ pub(super) fn replace_conditionals(req: &Request) -> Result<ConditionalHeaders, 
         }));
     }
 
-    Ok(ConditionalHeaders::from_header_map(req.headers()))
+    // The `If-Match` checks above read its first line; a repeat, or another header
+    // that cannot be read, is refused here (#585).
+    ConditionalHeaders::from_header_map(req.headers()).map_err(ApiError::Core)
 }
 
 pub(super) fn patch_mode_from_headers(

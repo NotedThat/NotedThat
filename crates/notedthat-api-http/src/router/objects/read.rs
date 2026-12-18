@@ -58,11 +58,12 @@ pub(in crate::router) async fn head_object(
     req: ObjectRequest<Read>,
 ) -> Result<Response, ApiErrorResponse> {
     let err = &req.err();
+    let conditionals = req.conditionals.map_err(|e| err(ApiError::Core(e)))?;
 
     // Range header intentionally NOT forwarded on HEAD (RFC 7233 §3.1).
     let meta = state
         .storage
-        .head_object(req.access.kb(), &req.path, req.conditionals)
+        .head_object(req.access.kb(), &req.path, conditionals)
         .await
         .map_err(|e| err(ApiError::from(e)))?;
 
@@ -139,6 +140,7 @@ pub(in crate::router) async fn get_object(
         request_id,
         ..
     } = req;
+    let conditionals = conditionals.map_err(|e| err(ApiError::Core(e)))?;
     let kb = access.kb();
     // A non-UTF-8 `If-Range` can match nothing, so it reads as a stale validator.
     let if_range = raw

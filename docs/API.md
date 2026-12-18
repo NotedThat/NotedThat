@@ -439,6 +439,11 @@ that method. This is intentional per the NotedThat pass-through architecture (SP
   (RFC 9110 §15.4.5)
 - **412 Precondition Failed** — `If-Match` mismatch or `If-None-Match`/`If-Unmodified-Since` condition not met
 - **428 Precondition Required** — `PATCH` in bytes or lines mode, or `POST …/replace`, without `If-Match`
+- **400 Bad Request** (`invalid_request`) — a precondition header that is not readable text (visible
+  ASCII) or is sent on more than one line, on every method. A validator that cannot be read matches
+  nothing, so the request is refused rather than run without its condition. A list belongs on one
+  line (`If-Match: "a", "b"`). A declared oversize body (`413`) and a missing required `If-Match`
+  (`428`) are answered first.
 
 **`If-Range`** (RFC 9110 §13.1.5) makes a `Range` request conditional on the client's copy still
 being current. When the validator matches — a strong `ETag` compared exactly, or an HTTP date equal
@@ -881,6 +886,7 @@ manifest grants `content`. A supplied invalid credential returns `401`.
 |--------|---------|
 | 200 OK | Object exists; metadata in headers, no body |
 | 304 Not Modified | Conditional request: `If-None-Match` or `If-Modified-Since` matched; carries `etag` (or `last-modified` when there is no ETag) |
+| 400 Bad Request | `{"error": "invalid_request", ...}` — a precondition header (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) that is not readable text or is sent on more than one line |
 | 404 Not Found | Object or KB does not exist |
 | 412 Precondition Failed | `If-Match` mismatch |
 
@@ -939,7 +945,7 @@ manifest grants `content`. A supplied invalid credential returns `401`.
 | 200 OK | Full object bytes |
 | 206 Partial Content | Partial object bytes (byte-range or line-range request satisfied) |
 | 304 Not Modified | No body (conditional request matched); carries `etag` (or `last-modified` when there is no ETag) |
-| 400 Bad Request | `{"error": "malformed_range", ...}` — unparseable `Range` header, or more than one `bytes=` range |
+| 400 Bad Request | `{"error": "malformed_range", ...}` — unparseable `Range` header, or more than one `bytes=` range; `{"error": "invalid_request", ...}` — a precondition header (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) that is not readable text or is sent on more than one line |
 | 404 Not Found | `{"error": "not_found", ...}` |
 | 412 Precondition Failed | `{"error": "precondition_failed", ...}` |
 | 416 Range Not Satisfiable | No body; `Content-Range: bytes */<size>` |
@@ -1010,7 +1016,7 @@ it. Use `If-None-Match: *` to create-only, or `If-Match: <etag>` for optimistic 
 |--------|---------|
 | 201 Created | Object created: nothing existed at the path before |
 | 204 No Content | Existing object replaced (RFC 9110 §9.3.4) |
-| 400 Bad Request | Invalid path or KB slug |
+| 400 Bad Request | Invalid path or KB slug, or a precondition header (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) that is not readable text or is sent on more than one line |
 | 401 Unauthorized | Missing or invalid token |
 | 404 Not Found | KB slug not declared |
 | 412 Precondition Failed | `If-Match` mismatch or `If-None-Match: *` conflict |
@@ -1108,7 +1114,7 @@ like deleting one that exists. Use `If-Match` to guard against deleting a versio
 | Status | Meaning |
 |--------|---------|
 | 204 No Content | Object deleted (or did not exist) |
-| 400 Bad Request | Invalid path or KB slug |
+| 400 Bad Request | Invalid path or KB slug, or a precondition header (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) that is not readable text or is sent on more than one line |
 | 401 Unauthorized | Missing or invalid token |
 | 404 Not Found | KB slug not declared |
 | 412 Precondition Failed | `If-Match` mismatch |
@@ -1164,7 +1170,7 @@ Partial write — replaces a byte range, a line range, or appends to the end of 
 | Status | Condition | Response headers |
 |--------|-----------|-----------------|
 | `200 OK` | Splice succeeded | `ETag`, `Location` |
-| `400 invalid_request` | Malformed `Content-Range` (including a reversed range such as `bytes 5-3/*` or `lines 5-1/*`; `lines <N>-<N-1>/*` is the insert form, not a reversal), `If-Match: *`, multi-value `If-Match`, or `NT-Patch-Mode: append` combined with `Content-Range` | JSON error body |
+| `400 invalid_request` | Malformed `Content-Range` (including a reversed range such as `bytes 5-3/*` or `lines 5-1/*`; `lines <N>-<N-1>/*` is the insert form, not a reversal), `If-Match: *`, multi-value `If-Match`, or `NT-Patch-Mode: append` combined with `Content-Range`, or a precondition header (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`) that is not readable text or is sent on more than one line (a missing `If-Match` in bytes or lines mode is still `428`) | JSON error body |
 | `404 not_found` | Object does not exist | JSON error body |
 | `412 precondition_failed` | `If-Match` does not match the current ETag (caller's OCC assertion failed, or retry budget exhausted) | JSON error body |
 | `428 precondition_required` | `If-Match` missing in bytes/lines mode (RFC 6585 §3) | JSON error body |

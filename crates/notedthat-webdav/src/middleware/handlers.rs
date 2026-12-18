@@ -134,6 +134,9 @@ pub(super) async fn handle_delete(state: WebDavState, req: Request) -> Response 
     let Ok(if_header) = IfHeader::from_headers(req.headers()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    let Ok(conditionals) = ConditionalHeaders::from_header_map(req.headers()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     // Folders are virtual (a key prefix), so a folder delete would be a bulk
     // delete: refused (#281). A missing key spelled as an object still goes
     // through `commit_delete`: idempotent, and the documented retry path. Only the
@@ -152,7 +155,7 @@ pub(super) async fn handle_delete(state: WebDavState, req: Request) -> Response 
         if_header.as_ref(),
         (&kb, &path),
         TargetWrite::Delete,
-        ConditionalHeaders::from_header_map(req.headers()),
+        conditionals,
     )
     .await
     {
