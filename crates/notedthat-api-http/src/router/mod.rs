@@ -601,7 +601,7 @@ mod patch_route {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error"], "invalid_request");
         let message = json["message"].as_str().unwrap();
-        assert!(message.contains("last precedes first"), "{message}");
+        assert!(message.contains("invalid range spec: 5-3"), "{message}");
     }
 
     #[tokio::test]

@@ -8,8 +8,8 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue};
 use bytes::Bytes;
 use notedthat_core::{
-    ByteRange, ConditionalHeaders, Error as CoreError, EventSource, KbSlug, ObjectPath,
-    parse_line_range_header,
+    ConditionalHeaders, ContentRangeSpec, Error as CoreError, EventSource, KbSlug, ObjectPath,
+    RangeParseError, parse_content_range,
 };
 use notedthat_write::PatchMode;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -168,7 +168,9 @@ pub(super) fn patch_mode_from_headers(
             message: "NT-Patch-Mode: append is mutually exclusive with Content-Range".into(),
         }),
         (None, Some(content_range)) => parse_patch_content_range(content_range, body_bytes)
-            .map_err(|message| CoreError::InvalidInput { message }),
+            .map_err(|error| CoreError::InvalidInput {
+                message: format!("malformed Content-Range: {content_range}: {error}"),
+            }),
         (None, None) => Err(CoreError::InvalidInput {
             message: "PATCH requires either Content-Range or NT-Patch-Mode: append".into(),
         }),
@@ -178,48 +180,16 @@ pub(super) fn patch_mode_from_headers(
     }
 }
 
-fn parse_patch_content_range(content_range: &str, body: Bytes) -> Result<PatchMode, String> {
-    let (unit, range_part) = content_range
-        .split_once(' ')
-        .ok_or_else(|| format!("malformed Content-Range: {content_range}"))?;
-    let (range_str, _total) = range_part
-        .split_once('/')
-        .ok_or_else(|| format!("malformed Content-Range: {content_range}"))?;
-
-    match unit {
-        "bytes" => {
-            let (start, end) = range_str
-                .split_once('-')
-                .ok_or_else(|| format!("malformed Content-Range bytes range: {range_str}"))?;
-            let first = start
-                .parse::<u64>()
-                .map_err(|_| format!("invalid byte range start: {start}"))?;
-            let last = end
-                .parse::<u64>()
-                .map_err(|_| format!("invalid byte range end: {end}"))?;
-            // Reversed is a syntax error, as on `Range: bytes=` and `lines`; bytes have no insert form.
-            if last < first {
-                return Err(format!(
-                    "malformed Content-Range bytes range: {range_str}: last precedes first"
-                ));
-            }
-            Ok(PatchMode::Bytes {
-                range: ByteRange::FromStart { first, last },
-                body,
-            })
-        }
-        "lines" => {
-            let line_range = parse_line_range_header(&format!("lines={range_str}"))
-                .map_err(|e| format!("malformed Content-Range lines range: {range_str}: {e}"))?;
-            Ok(PatchMode::Lines {
-                range: line_range,
-                body,
-            })
-        }
-        other => Err(format!(
-            "Content-Range unit must be 'bytes' or 'lines', got: {other}"
-        )),
-    }
+/// The PATCH mode a `Content-Range` names, read with the core range grammar that
+/// `Range:` on GET uses (#289).
+fn parse_patch_content_range(
+    content_range: &str,
+    body: Bytes,
+) -> Result<PatchMode, RangeParseError> {
+    Ok(match parse_content_range(content_range)? {
+        ContentRangeSpec::Bytes(range) => PatchMode::Bytes { range, body },
+        ContentRangeSpec::Lines(range) => PatchMode::Lines { range, body },
+    })
 }
 
 #[cfg(test)]
