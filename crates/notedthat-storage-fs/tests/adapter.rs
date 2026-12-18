@@ -382,6 +382,26 @@ async fn deleting_is_idempotent_and_leaves_no_empty_directories() {
 
 /// Pruning is not cosmetic: without it, the name stays occupied by a directory and this
 /// PUT would fail here while succeeding on S3.
+/// A delete pinned to an `ETag` whose object has since vanished reports the missing
+/// key rather than a failed precondition, so `WebDAV` `DELETE` stays idempotent (#590).
+#[tokio::test]
+async fn a_pinned_delete_of_a_missing_key_is_not_found() {
+    let env = env().await;
+    let outcome = env
+        .storage
+        .delete_object(
+            &env.kb,
+            &path("gone.md"),
+            ConditionalHeaders {
+                if_match: Some("\"v1\"".into()),
+                ..ConditionalHeaders::default()
+            },
+        )
+        .await
+        .expect("a missing key is not an error");
+    assert_eq!(outcome, DeleteOutcome::NotFound);
+}
+
 #[tokio::test]
 async fn a_key_can_be_reused_after_its_subtree_is_deleted() {
     let env = env().await;

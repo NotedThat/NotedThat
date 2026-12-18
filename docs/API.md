@@ -1908,19 +1908,20 @@ See `SPECIFICATIONS.md` D40 for the full normative path validation rules.
 | `HEAD` | 200 | Returns metadata without body. |
 | `GET` | 200, 206 | Supports `Range` header for partial content. |
 | `PROPFIND` | 207 | Depth 0 and 1 supported. **Depth: infinity, and a missing Depth header, return 403** with `<D:propfind-finite-depth/>` on a collection (see below); a file answers them as `Depth: 0`. A `Depth: 1` listing the backend cannot complete answers **503** when the backend is unavailable and **500** for any other storage error, rather than a `207` showing the collection empty; the body is empty and the cause is logged at `ERROR` under the response's `x-request-id`. One past the object cap answers `507` (see below). |
-| `PUT` | 201 (create), 204 (overwrite) | Returns `ETag`. Supports `If-Match` / `If-None-Match`. MIME sniff applies. |
+| `PUT` | 201 (create), 204 (overwrite) | Returns `ETag`. Supports `If-Match` / `If-None-Match` and the WebDAV `If` header (see below). MIME sniff applies. |
 | `PROPPATCH` | 207 | Stores nothing: every property is refused with `403` and `<D:cannot-modify-protected-property/>`, except the Windows `Win32*` timestamps (`urn:schemas-microsoft-com:`), which answer `200` so Explorer's copies succeed — or `424` alongside a refused property, since PROPPATCH is atomic (RFC 4918 §9.2). `404` for a missing target, `400` for a body that is not a `propertyupdate`. |
-| `DELETE` | 204 | Idempotent — deleting a non-existent object returns 204. A folder answers `403` with `<nt:no-collection-delete/>`; a missing path spelled with a trailing `/` answers `404`. |
+| `DELETE` | 204 | Idempotent — deleting a non-existent object returns 204. Supports `If-Match` and the WebDAV `If` header (see below). A folder answers `403` with `<nt:no-collection-delete/>`; a missing path spelled with a trailing `/` answers `404`. |
 | `MKCOL` | 201 | Creates a virtual folder. See v1 quirks below. |
 | `MOVE` | 201 (new dest), 204 (overwrite) | Single-object only. Same KB only. Honours preconditions on the source (see below). |
 | `COPY` | 201 (new dest), 204 (overwrite) | Single-object only. Same KB only. Honours preconditions on the source (see below). |
 
 `PUT`, `DELETE`, `COPY` and `MOVE` answer `503` when the storage backend is unavailable and `404` when the knowledge base's bucket is gone, like the HTTP API. `PROPFIND` answers a storage failure from the same mapping: `404` for a missing target or bucket, `503` for an unavailable backend, `412` for a storage precondition failure, `500` otherwise. `PROPPATCH` answers a failed target lookup the same way, with `404` for a missing target, except that a lookup that finds no object and then cannot list the folder beneath it (a missing bucket, for one) answers `500`.
 
-### Preconditions on MOVE, COPY and PROPPATCH
+### Preconditions on MOVE, COPY, PROPPATCH, PUT and DELETE
 
 `If-Match` and `If-None-Match` are evaluated against the source (or the PROPPATCH target), and a
-failure answers `412` (RFC 9110 §13.2.1). So is the WebDAV `If` header (RFC 4918 §10.4):
+failure answers `412` (RFC 9110 §13.2.1). So is the WebDAV `If` header (RFC 4918 §10.4); for `PUT`
+and `DELETE`, see [PUT and DELETE](#if-on-put-and-delete) below:
 
 - Untagged lists apply to the request URI. A tagged list (`<uri> (...)`) applies to the resource it
   names: the source or the MOVE/COPY destination. Any other resource counts as absent.
@@ -1934,6 +1935,27 @@ failure answers `412` (RFC 9110 §13.2.1). So is the WebDAV `If` header (RFC 491
 
 The `ETag` checked is the one the copy and the MOVE's delete are pinned to, so a write that lands
 after the check still ends in `412`.
+
+#### `If` on PUT and DELETE
+
+`PUT` and `DELETE` evaluate the `If` header against their target, looked up once when the header is
+sent (a request without `If` is not looked up). The rules above apply, with these differences:
+
+- Only the request target is in play. A tagged list names it when its tag is the target's path, or
+  an absolute URI with the request's host (any port) and that path; any other tagged list counts as
+  absent, as on PROPPATCH.
+- `If-Match` / `If-None-Match` are judged against the same lookup, so a failure answers `412` before
+  any write.
+- A request whose `If` or `If-Match` / `If-None-Match` held on the target's entity tag is pinned to
+  it: the write carries that `ETag` as `If-Match`, or, for a `PUT` to a missing target, is
+  create-only. A write that lands between the check and the `PUT` or `DELETE` still ends in `412`.
+- A `DELETE` of a missing target is not pinned: no backend can delete "only if still absent", so an
+  object created between the check and the delete is deleted. A pinned `DELETE` whose target is
+  deleted by someone else first answers `204` on the filesystem backend; the in-memory test double
+  answers `412` instead. Either way the request destroys no version the client excluded.
+- A lookup that fails other than with a missing object answers like the write would: `503` for an
+  unavailable backend, `404` for a missing bucket. On S3 a bare `404` from the lookup may not say
+  whether the bucket or the key is missing, and is read as a missing key.
 
 ### Rejected methods
 

@@ -33,6 +33,42 @@ struct List {
     terms: Vec<Term>,
 }
 
+impl List {
+    /// Whether every condition holds for a resource whose `ETag` is `etag` (`None`:
+    /// the resource does not exist).
+    fn holds(&self, etag: Option<&str>) -> bool {
+        self.terms.iter().all(|term| {
+            let holds = match &term.condition {
+                Condition::ETag(expected) => etag.is_some_and(|current| {
+                    !current.starts_with("W/") && current == expected.as_str()
+                }),
+                Condition::StateToken => false,
+            };
+            holds != term.not
+        })
+    }
+
+    /// Whether the list tests an entity tag, negated or not.
+    fn tests_etag(&self) -> bool {
+        self.terms
+            .iter()
+            .any(|term| matches!(term.condition, Condition::ETag(_)))
+    }
+}
+
+/// What an `If` header decides for the one resource a request writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetVerdict {
+    /// No list holds: the request answers `412`.
+    Fails,
+    /// A list holds whatever the target's state, such as `(Not <token>)` or a list
+    /// tagged for another resource.
+    HoldsIndependently,
+    /// Every list that holds tests the target's entity tag, so the header holds only
+    /// for the state it was judged against; the write must be pinned to that state.
+    HoldsOnETag,
+}
+
 /// A parsed `If` header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IfHeader {
@@ -123,18 +159,34 @@ impl IfHeader {
         &self,
         current_etag: impl Fn(Option<&str>) -> Option<&'a str>,
     ) -> bool {
-        self.lists.iter().any(|list| {
-            let etag = current_etag(list.resource.as_deref());
-            list.terms.iter().all(|term| {
-                let holds = match &term.condition {
-                    Condition::ETag(expected) => etag.is_some_and(|current| {
-                        !current.starts_with("W/") && current == expected.as_str()
-                    }),
-                    Condition::StateToken => false,
-                };
-                holds != term.not
-            })
-        })
+        self.lists
+            .iter()
+            .any(|list| list.holds(current_etag(list.resource.as_deref())))
+    }
+
+    /// Evaluate the header for a request that touches one resource, its target.
+    ///
+    /// An untagged list, or one whose tag `is_target` accepts, is judged against
+    /// `etag`, the target's current `ETag` (`None`: absent). Any other tagged list names
+    /// a resource the request does not touch and is judged as absent.
+    pub(crate) fn evaluate_for_target(
+        &self,
+        is_target: impl Fn(&str) -> bool,
+        etag: Option<&str>,
+    ) -> TargetVerdict {
+        let mut verdict = TargetVerdict::Fails;
+        for list in &self.lists {
+            let on_target = list.resource.as_deref().is_none_or(&is_target);
+            if !list.holds(if on_target { etag } else { None }) {
+                continue;
+            }
+            if on_target && list.tests_etag() {
+                verdict = TargetVerdict::HoldsOnETag;
+            } else {
+                return TargetVerdict::HoldsIndependently;
+            }
+        }
+        verdict
     }
 }
 
@@ -211,7 +263,7 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{IfHeader, Malformed};
+    use super::{IfHeader, Malformed, TargetVerdict};
 
     const CURRENT: &str = "\"v1\"";
 
@@ -268,6 +320,46 @@ mod tests {
         };
         assert!(header.evaluate(etag_of));
         assert!(!header.evaluate(|_| Some("\"v0\"")));
+    }
+
+    #[test]
+    fn a_target_verdict_says_whether_it_rests_on_the_targets_entity_tag() {
+        let verdict = |value: &str, etag: Option<&str>| {
+            IfHeader::parse(value)
+                .expect("parses")
+                .evaluate_for_target(|tag| tag == "/a", etag)
+        };
+        let current = Some(CURRENT);
+        assert_eq!(verdict("([\"v0\"])", current), TargetVerdict::Fails);
+        assert_eq!(verdict("([\"v1\"])", current), TargetVerdict::HoldsOnETag);
+        assert_eq!(
+            verdict("(Not [\"v0\"])", current),
+            TargetVerdict::HoldsOnETag
+        );
+        assert_eq!(verdict("(Not [\"v0\"])", None), TargetVerdict::HoldsOnETag);
+        assert_eq!(
+            verdict("</a> ([\"v1\"])", current),
+            TargetVerdict::HoldsOnETag
+        );
+        assert_eq!(
+            verdict("(Not <urn:x>)", current),
+            TargetVerdict::HoldsIndependently
+        );
+        // A list for another resource judges that resource as absent.
+        assert_eq!(verdict("</b> ([\"v1\"])", current), TargetVerdict::Fails);
+        assert_eq!(
+            verdict("</b> (Not [\"v1\"])", current),
+            TargetVerdict::HoldsIndependently
+        );
+        // One list holding on its own is enough to free the write from the target's state.
+        assert_eq!(
+            verdict("([\"v1\"]) (Not <urn:x>)", current),
+            TargetVerdict::HoldsIndependently
+        );
+        assert_eq!(
+            verdict("([\"v0\"]) ([\"v1\"])", current),
+            TargetVerdict::HoldsOnETag
+        );
     }
 
     #[test]
