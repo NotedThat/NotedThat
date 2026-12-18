@@ -4,11 +4,13 @@ use axum::response::{IntoResponse, Response};
 use notedthat_core::{ConditionalHeaders, StageError, StagedBody};
 
 use crate::filesystem::DavTarget;
+use crate::if_header::IfHeader;
 use crate::state::WebDavState;
 
 use super::super::errors::{Retry, write_error_response};
 use super::super::helpers::response_with_optional_etag;
 use super::super::path_validation::parse_webdav_uri_path;
+use super::{TargetWrite, apply_if_header};
 
 fn content_length(headers: &HeaderMap) -> Result<Option<u64>, ()> {
     let mut values = headers.get_all("content-length").iter();
@@ -41,6 +43,9 @@ pub(crate) async fn handle_put(state: WebDavState, req: Request) -> Response {
     if path.is_reserved() {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let Ok(if_header) = IfHeader::from_headers(req.headers()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let content_type = req
         .headers()
         .get("content-type")
@@ -53,6 +58,20 @@ pub(crate) async fn handle_put(state: WebDavState, req: Request) -> Response {
     if expected_len.is_some_and(|length| length > notedthat_write::MAX_UPLOAD_BYTES) {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
+    // Judged before the body is staged, so a refused PUT never spools it.
+    let conditionals = match apply_if_header(
+        &state,
+        req.headers(),
+        if_header.as_ref(),
+        (&kb, &path),
+        TargetWrite::Put,
+        conditionals,
+    )
+    .await
+    {
+        Ok(conditionals) => conditionals,
+        Err(status) => return status.into_response(),
+    };
     let body = match StagedBody::stage_stream(
         req.into_body().into_data_stream(),
         expected_len,

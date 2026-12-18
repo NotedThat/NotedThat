@@ -23,7 +23,7 @@ use super::super::errors::storage_status;
 use super::super::path_validation::parse_webdav_uri_path;
 use crate::dav_xml;
 use crate::filesystem::DavTarget;
-use crate::if_header::IfHeader;
+use crate::if_header::{IfHeader, TargetVerdict};
 use crate::state::WebDavState;
 
 /// The largest `propertyupdate` body read. Real clients send a handful of properties.
@@ -93,15 +93,12 @@ pub(crate) async fn handle_proppatch(state: WebDavState, req: Request) -> Respon
     });
     if evaluate_write_preconditions(state_for_preconditions, &conditionals).is_err()
         || if_header.is_some_and(|header| {
-            !header.evaluate(|resource| match resource {
-                // Only the request URI is in play; any other resource reads as absent.
-                None => etag.as_deref(),
-                Some(tag) => tag
-                    .parse::<axum::http::Uri>()
-                    .ok()
-                    .filter(|uri| uri.path() == uri_path)
-                    .and(etag.as_deref()),
-            })
+            // Only the request URI is in play; any other resource reads as absent.
+            let is_target = |tag: &str| {
+                tag.parse::<axum::http::Uri>()
+                    .is_ok_and(|uri| uri.path() == uri_path)
+            };
+            header.evaluate_for_target(is_target, etag.as_deref()) == TargetVerdict::Fails
         })
     {
         return StatusCode::PRECONDITION_FAILED.into_response();

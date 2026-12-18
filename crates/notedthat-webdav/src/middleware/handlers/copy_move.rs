@@ -3,7 +3,6 @@
 #![allow(clippy::result_large_err)]
 
 use axum::extract::Request;
-use axum::http::uri::Authority;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use notedthat_core::{
@@ -34,7 +33,7 @@ const MOVE_SOURCE: Retry = Retry {
     publish_failed: "destination copied and source deleted; the source's change event not published. Send DELETE for the source to publish it — DELETE of a missing key is idempotent and still publishes, whereas a retried MOVE would find no source.",
 };
 use super::super::helpers::{
-    TargetError, object_target_or_collection_error, response_with_optional_etag,
+    TargetError, names_this_host, object_target_or_collection_error, response_with_optional_etag,
 };
 use super::super::path_validation::{parse_webdav_uri_path, parse_webdav_write_target};
 use crate::filesystem::{Named, name_in_storage};
@@ -213,26 +212,11 @@ fn parse_destination_headers(headers: &HeaderMap) -> Result<(Uri, bool), Rejecti
     let Ok(dest_uri) = dest_header.parse::<Uri>() else {
         return Err(Rejection::BadRequest);
     };
-    let req_host = headers
-        .get("host")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    if let Some(dest_authority) = dest_uri.authority() {
-        // `host()` drops the port and keeps an IPv6 literal whole, brackets included.
-        // An absent `Host` stays "" and so never matches, as before.
-        let req_authority = match req_host {
-            "" => None,
-            host => Some(
-                host.parse::<Authority>()
-                    .map_err(|_| Rejection::BadRequest)?,
-            ),
-        };
-        let req_host = req_authority.as_ref().map_or("", Authority::host);
-        if !req_host.eq_ignore_ascii_case(dest_authority.host()) {
-            return Err(Rejection::DifferentServer);
-        }
+    match names_this_host(headers, &dest_uri) {
+        Ok(true) => Ok((dest_uri, overwrite)),
+        Ok(false) => Err(Rejection::DifferentServer),
+        Err(()) => Err(Rejection::BadRequest),
     }
-    Ok((dest_uri, overwrite))
 }
 
 /// Resolves the request path and `Destination` to two distinct objects in one KB.

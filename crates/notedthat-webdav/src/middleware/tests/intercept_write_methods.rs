@@ -261,6 +261,7 @@ async fn response_body(resp: Response) -> String {
     String::from_utf8(body.to_vec()).unwrap()
 }
 
+mod if_on_put_delete;
 mod mutation_safety;
 
 /// A folder is a key prefix (#281): `notes/folder/a.md` makes `folder` one.
