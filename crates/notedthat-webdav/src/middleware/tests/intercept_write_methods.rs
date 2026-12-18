@@ -542,6 +542,37 @@ async fn test_put_overwrite_returns_204() {
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }
 
+/// An `If-Match` that is not readable text is refused, not read as absent (#585).
+#[tokio::test]
+async fn an_unreadable_if_match_is_400_without_a_write() {
+    for (method, op) in [
+        ("PUT", StorageOp::PutStagedObject),
+        ("DELETE", StorageOp::DeleteObject),
+    ] {
+        let storage = empty_storage();
+        storage
+            .insert("notes", "a.md", Bytes::from_static(b"v1"), "\"v1\"")
+            .await;
+        let resp = app(storage.clone())
+            .oneshot(
+                HttpRequest::builder()
+                    .method(method)
+                    .uri("/webdav/notes/a.md")
+                    .header(
+                        "if-match",
+                        axum::http::HeaderValue::from_bytes(b"\"stale-\xff\"").unwrap(),
+                    )
+                    .body(Body::from("v2"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{method}");
+        assert_eq!(storage.count(op), 0, "{method}");
+        assert!(storage.get_stored("notes", "a.md").await.is_some());
+    }
+}
+
 fn proppatch(uri: &str, headers: &[(&str, &str)], body: &'static str) -> HttpRequest<Body> {
     let mut builder = HttpRequest::builder().method("PROPPATCH").uri(uri);
     for (name, value) in headers {

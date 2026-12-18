@@ -4,7 +4,11 @@
 //! validation. Each field holds the raw header value as a string; the S3 adapter
 //! performs any parsing (e.g., HTTP-date conversion for `If-*-Since`). The one
 //! normalisation is on reads: [`ConditionalHeaders::for_read`] drops a date condition its
-//! `ETag` counterpart supersedes (RFC 9110 §13.2.2).
+//! `ETag` counterpart supersedes (RFC 9110 §13.2.2). A header that cannot be carried at
+//! all, being unreadable or repeated, is refused by
+//! [`ConditionalHeaders::from_header_map`] rather than dropped.
+
+use crate::Error;
 
 /// Raw HTTP conditional request headers as received from the client.
 ///
@@ -60,27 +64,53 @@ impl ConditionalHeaders {
 
     /// Extracts the four conditional headers from an HTTP `HeaderMap`.
     ///
-    /// Non-UTF-8 header values are silently dropped (treated as missing).
-    pub fn from_header_map(headers: &http::HeaderMap) -> Self {
-        Self {
-            if_match: headers
-                .get(http::header::IF_MATCH)
-                .and_then(|v| v.to_str().ok())
-                .map(String::from),
-            if_none_match: headers
-                .get(http::header::IF_NONE_MATCH)
-                .and_then(|v| v.to_str().ok())
-                .map(String::from),
-            if_modified_since: headers
-                .get(http::header::IF_MODIFIED_SINCE)
-                .and_then(|v| v.to_str().ok())
-                .map(String::from),
-            if_unmodified_since: headers
-                .get(http::header::IF_UNMODIFIED_SINCE)
-                .and_then(|v| v.to_str().ok())
-                .map(String::from),
-        }
+    /// A header that is absent is `None`. One that is present must be readable text
+    /// (visible ASCII) and sent once: a validator that cannot be read matches nothing,
+    /// so dropping it would turn a conditional request into an unconditional one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidInput`] when any of the four headers is not readable text or is
+    /// sent on more than one line. A comma-separated list on one line is accepted.
+    pub fn from_header_map(headers: &http::HeaderMap) -> Result<Self, Error> {
+        Ok(Self {
+            if_match: read_once(headers, &http::header::IF_MATCH, "If-Match")?,
+            if_none_match: read_once(headers, &http::header::IF_NONE_MATCH, "If-None-Match")?,
+            if_modified_since: read_once(
+                headers,
+                &http::header::IF_MODIFIED_SINCE,
+                "If-Modified-Since",
+            )?,
+            if_unmodified_since: read_once(
+                headers,
+                &http::header::IF_UNMODIFIED_SINCE,
+                "If-Unmodified-Since",
+            )?,
+        })
     }
+}
+
+/// The one value of the header `name`, if it is sent; `label` names it in the error.
+fn read_once(
+    headers: &http::HeaderMap,
+    name: &http::HeaderName,
+    label: &str,
+) -> Result<Option<String>, Error> {
+    let mut values = headers.get_all(name).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(Error::InvalidInput {
+            message: format!("{label} header is repeated; send it once"),
+        });
+    }
+    value
+        .to_str()
+        .map(|value| Some(value.to_string()))
+        .map_err(|_| Error::InvalidInput {
+            message: format!("{label} header is not readable text"),
+        })
 }
 
 // Compile-time trait bound check: ConditionalHeaders must be Send + Sync + Clone + Debug
@@ -138,7 +168,7 @@ mod tests {
             http::header::IF_MATCH,
             http::HeaderValue::from_static("\"etag-value\""),
         );
-        let headers = ConditionalHeaders::from_header_map(&map);
+        let headers = ConditionalHeaders::from_header_map(&map).expect("readable");
         assert_eq!(headers.if_match, Some("\"etag-value\"".to_string()));
         assert_eq!(headers.if_none_match, None);
         assert_eq!(headers.if_modified_since, None);
@@ -148,14 +178,14 @@ mod tests {
     #[test]
     fn test_from_header_map_missing_headers() {
         let map = http::HeaderMap::new();
-        let headers = ConditionalHeaders::from_header_map(&map);
+        let headers = ConditionalHeaders::from_header_map(&map).expect("readable");
         assert_eq!(headers, ConditionalHeaders::default());
     }
 
     #[test]
     fn test_from_header_map_empty_map_is_empty() {
         let map = http::HeaderMap::new();
-        let headers = ConditionalHeaders::from_header_map(&map);
+        let headers = ConditionalHeaders::from_header_map(&map).expect("readable");
         assert!(headers.is_empty());
     }
 
@@ -179,7 +209,7 @@ mod tests {
             http::HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"),
         );
 
-        let headers = ConditionalHeaders::from_header_map(&map);
+        let headers = ConditionalHeaders::from_header_map(&map).expect("readable");
         assert_eq!(headers.if_match, Some("\"match-etag\"".to_string()));
         assert_eq!(
             headers.if_none_match,
@@ -194,6 +224,56 @@ mod tests {
             Some("Wed, 21 Oct 2015 07:28:00 GMT".to_string())
         );
         assert!(!headers.is_empty());
+    }
+
+    #[test]
+    fn test_from_header_map_refuses_an_unreadable_header() {
+        for name in [
+            http::header::IF_MATCH,
+            http::header::IF_NONE_MATCH,
+            http::header::IF_MODIFIED_SINCE,
+            http::header::IF_UNMODIFIED_SINCE,
+        ] {
+            let mut map = http::HeaderMap::new();
+            map.insert(
+                name.clone(),
+                http::HeaderValue::from_bytes(b"\"stale-\xff\"").expect("valid value"),
+            );
+            let error = ConditionalHeaders::from_header_map(&map).expect_err(name.as_str());
+            assert!(
+                matches!(&error, Error::InvalidInput { message } if message.contains("not readable text")),
+                "{name}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_header_map_refuses_a_repeated_header() {
+        let mut map = http::HeaderMap::new();
+        map.append(
+            http::header::IF_MATCH,
+            http::HeaderValue::from_static("\"a\""),
+        );
+        map.append(
+            http::header::IF_MATCH,
+            http::HeaderValue::from_static("\"b\""),
+        );
+        let error = ConditionalHeaders::from_header_map(&map).expect_err("repeated");
+        assert!(
+            matches!(&error, Error::InvalidInput { message } if message.contains("repeated")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn test_from_header_map_accepts_a_list_on_one_line() {
+        let mut map = http::HeaderMap::new();
+        map.insert(
+            http::header::IF_MATCH,
+            http::HeaderValue::from_static("\"a\", \"b\""),
+        );
+        let headers = ConditionalHeaders::from_header_map(&map).expect("one line");
+        assert_eq!(headers.if_match.as_deref(), Some("\"a\", \"b\""));
     }
 
     #[test]

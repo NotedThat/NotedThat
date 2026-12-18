@@ -8,7 +8,8 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use notedthat_core::Error as CoreError;
+use notedthat_core::{ConditionalHeaders, Error as CoreError};
+use notedthat_write::PatchMode;
 
 use super::super::openapi::{
     BackendUnavailable, BadRequest, Forbidden, InternalError, NotFound, ObjectPathParams,
@@ -64,10 +65,8 @@ pub(in crate::router) async fn patch_object(
     let err = &req.err();
     reject_declared_oversize(body.headers(), state.max_patchable_size).map_err(err)?;
 
-    if let Some(if_match) = body
-        .headers()
-        .get(axum::http::header::IF_MATCH)
-        .and_then(|value| value.to_str().ok())
+    if let Ok(conditionals) = &req.conditionals
+        && let Some(if_match) = conditionals.if_match.as_deref()
         && (if_match == "*" || if_match.contains(','))
     {
         return Err(err(ApiError::Core(CoreError::InvalidInput {
@@ -75,6 +74,7 @@ pub(in crate::router) async fn patch_object(
         })));
     }
 
+    let sends_if_match = body.headers().contains_key(axum::http::header::IF_MATCH);
     let content_range_header = body
         .headers()
         .get(axum::http::header::CONTENT_RANGE)
@@ -100,6 +100,15 @@ pub(in crate::router) async fn patch_object(
         body_bytes,
     )
     .map_err(|error| err(ApiError::Core(error)))?;
+    let conditionals = match req.conditionals {
+        Ok(conditionals) => conditionals,
+        // RFC 6585 §3: a range patch without `If-Match` is `428`, which the write
+        // decides, whatever else is wrong with the preconditions.
+        Err(_) if !sends_if_match && !matches!(patch_mode, PatchMode::Append { .. }) => {
+            ConditionalHeaders::default()
+        }
+        Err(error) => return Err(err(ApiError::Core(error))),
+    };
 
     let outcome = notedthat_write::patch(
         state.storage.as_ref(),
@@ -108,7 +117,7 @@ pub(in crate::router) async fn patch_object(
             kb: req.access.kb(),
             path: &req.path,
             patch_mode,
-            caller_conditionals: req.conditionals,
+            caller_conditionals: conditionals,
             max_patchable_size: state.max_patchable_size,
             caller_content_type: content_type.as_deref(),
         },

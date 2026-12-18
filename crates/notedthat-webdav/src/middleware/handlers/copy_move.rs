@@ -270,7 +270,9 @@ async fn check_source_preconditions(
     headers: &HeaderMap,
     targets: &Targets,
 ) -> Result<Source, Response> {
-    let conditionals = ConditionalHeaders::from_header_map(headers);
+    let Ok(conditionals) = ConditionalHeaders::from_header_map(headers) else {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    };
     let Ok(if_header) = IfHeader::from_headers(headers) else {
         return Err(StatusCode::BAD_REQUEST.into_response());
     };
