@@ -1164,7 +1164,7 @@ Partial write — replaces a byte range, a line range, or appends to the end of 
 | Status | Condition | Response headers |
 |--------|-----------|-----------------|
 | `200 OK` | Splice succeeded | `ETag`, `Location` |
-| `400 invalid_request` | Malformed `Content-Range` (including a reversed range such as `bytes 5-3/*` or `lines 5-1/*`; `lines <N>-<N-1>/*` is the insert form, not a reversal), `If-Match: *`, multi-value `If-Match`, or `NT-Patch-Mode: append` combined with `Content-Range` | JSON error body |
+| `400 invalid_request` | Malformed `Content-Range` (including a reversed range such as `bytes 5-3/*` or `lines 5-1/*`; `lines <N>-<N-1>/*` is the insert form, not a reversal; a signed number such as `bytes +1-+2/*`; or a total other than `*` or digits, such as `bytes 0-1/abc`. Ranges are read with the grammar `Range:` uses on GET), `If-Match: *`, multi-value `If-Match`, or `NT-Patch-Mode: append` combined with `Content-Range` | JSON error body |
 | `404 not_found` | Object does not exist | JSON error body |
 | `412 precondition_failed` | `If-Match` does not match the current ETag (caller's OCC assertion failed, or retry budget exhausted) | JSON error body |
 | `428 precondition_required` | `If-Match` missing in bytes/lines mode (RFC 6585 §3) | JSON error body |

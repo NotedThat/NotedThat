@@ -327,6 +327,51 @@ pub fn parse_line_range_header(value: &str) -> Result<LineRange, RangeParseError
     if range_set.is_empty() {
         return Err(RangeParseError::NoRanges);
     }
+    parse_line_range_spec(range_set)
+}
+
+/// A PATCH `Content-Range` request header: the span of the object the body replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentRangeSpec {
+    /// `bytes <first>-<last>/<total>`; always [`ByteRange::FromStart`].
+    Bytes(ByteRange),
+    /// `lines <spec>/<total>`, in any [`LineRange`] form `lines=` accepts on GET.
+    Lines(LineRange),
+}
+
+/// Parse a `Content-Range: <unit> <range>/<total>` request header value.
+///
+/// The range is read with the same grammar as the `Range:` header of a GET, so the
+/// two cannot drift. The unit is `bytes` or `lines`, exactly; a byte range needs both
+/// bounds; `<total>` is `*` or digits and is otherwise unchecked.
+///
+/// # Errors
+///
+/// Returns [`RangeParseError::InvalidSpec`] when the value misses its space or `/`,
+/// names another unit, has an invalid range or total, or is an open or suffix byte
+/// range; [`RangeParseError::OverflowU64`] when a number does not fit in `u64`.
+pub fn parse_content_range(value: &str) -> Result<ContentRangeSpec, RangeParseError> {
+    let invalid = || RangeParseError::InvalidSpec(value.to_string());
+    let (unit, rest) = value.split_once(' ').ok_or_else(invalid)?;
+    let (range, total) = rest.split_once('/').ok_or_else(invalid)?;
+    if total != "*" {
+        parse_u64(total, value)?;
+    }
+    match unit {
+        "bytes" => match parse_byte_range_spec(range.trim())? {
+            closed @ ByteRange::FromStart { .. } => Ok(ContentRangeSpec::Bytes(closed)),
+            ByteRange::FromStartOpen { .. } | ByteRange::Suffix { .. } => Err(invalid()),
+        },
+        "lines" => parse_line_range_spec(range).map(ContentRangeSpec::Lines),
+        other => Err(RangeParseError::InvalidSpec(format!(
+            "Content-Range unit must be 'bytes' or 'lines', got: {other}"
+        ))),
+    }
+}
+
+/// The part of a `lines` range after its unit: `first-last`, `first-`, `-length`, or
+/// the insert form `n-(n-1)`.
+fn parse_line_range_spec(range_set: &str) -> Result<LineRange, RangeParseError> {
     let range_set = range_set.trim();
     if range_set.contains(',') {
         return Err(RangeParseError::InvalidSpec(
@@ -970,5 +1015,116 @@ mod tests {
             ByteRange::Suffix { length: 500 }.to_http_string(),
             "bytes=-500"
         );
+    }
+
+    mod content_range {
+        use super::*;
+
+        /// Range specs both grammars must judge alike, and whether they are valid.
+        const SHARED_SPECS: &[(&str, bool)] = &[
+            ("1-2", true),
+            ("+1-+2", false),
+            ("+1-2", false),
+            ("1-+2", false),
+            (" 1-2 ", true),
+            ("1 -2", false),
+            ("1- 2", false),
+            ("5-3", false),
+            ("*", false),
+            ("-", false),
+            ("a-b", false),
+            ("0-18446744073709551616", false),
+            ("18446744073709551616-18446744073709551617", false),
+        ];
+
+        #[test]
+        fn bytes_agree_with_range_header() {
+            for &(spec, valid) in SHARED_SPECS {
+                let get = parse_range_header(&format!("bytes={spec}"));
+                let patch = parse_content_range(&format!("bytes {spec}/*"));
+                assert_eq!(get.is_ok(), valid, "GET Range: bytes={spec}");
+                assert_eq!(patch.is_ok(), valid, "PATCH Content-Range: bytes {spec}/*");
+            }
+        }
+
+        #[test]
+        fn lines_agree_with_range_header() {
+            for &(spec, valid) in SHARED_SPECS {
+                let get = parse_line_range_header(&format!("lines={spec}"));
+                let patch = parse_content_range(&format!("lines {spec}/*"));
+                assert_eq!(get.is_ok(), valid, "GET Range: lines={spec}");
+                assert_eq!(patch.is_ok(), valid, "PATCH Content-Range: lines {spec}/*");
+            }
+        }
+
+        #[test]
+        fn overflow_is_reported_as_overflow() {
+            assert_eq!(
+                parse_content_range("bytes 0-18446744073709551616/*"),
+                Err(RangeParseError::OverflowU64)
+            );
+        }
+
+        #[test]
+        fn parses_each_unit() {
+            assert_eq!(
+                parse_content_range("bytes 0-1/*"),
+                Ok(ContentRangeSpec::Bytes(ByteRange::FromStart {
+                    first: 0,
+                    last: 1
+                }))
+            );
+            assert_eq!(
+                parse_content_range("lines 2-3/10"),
+                Ok(ContentRangeSpec::Lines(LineRange::FromStart {
+                    first: 2,
+                    last: 3
+                }))
+            );
+            assert_eq!(
+                parse_content_range("lines 5-4/*"),
+                Ok(ContentRangeSpec::Lines(LineRange::Insert { before: 5 }))
+            );
+        }
+
+        #[test]
+        fn bytes_need_both_bounds() {
+            assert!(parse_content_range("bytes 5-/*").is_err());
+            assert!(parse_content_range("bytes -5/*").is_err());
+        }
+
+        #[test]
+        fn total_is_star_or_digits() {
+            for (total, valid) in [
+                ("*", true),
+                ("123", true),
+                ("0", true),
+                ("abc", false),
+                ("+5", false),
+                ("", false),
+                (" 5", false),
+                ("**", false),
+                ("18446744073709551616", false),
+            ] {
+                assert_eq!(
+                    parse_content_range(&format!("bytes 0-1/{total}")).is_ok(),
+                    valid,
+                    "total {total:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn refuses_a_missing_separator_or_unknown_unit() {
+            assert!(parse_content_range("").is_err());
+            assert!(parse_content_range("bytes").is_err());
+            assert!(parse_content_range("bytes 0-1").is_err());
+            let error = parse_content_range("words 0-1/*").unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "invalid range spec: Content-Range unit must be 'bytes' or 'lines', got: words"
+            );
+            assert!(parse_content_range("Bytes 0-1/*").is_err());
+        }
     }
 }

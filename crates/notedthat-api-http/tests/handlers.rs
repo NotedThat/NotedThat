@@ -2931,6 +2931,58 @@ async fn m3_range_start_gt_end() {
     assert!(message.contains("invalid range spec: 50-10"), "{message}");
 }
 
+/// PATCH a stored object with `content_range`, under its current `ETag`.
+async fn patch_with_content_range(content_range: &str) -> axum::response::Response {
+    let a = app();
+    let path = "content-range.md";
+    let resp = a
+        .clone()
+        .oneshot(authed_request(
+            "PUT",
+            format!("/api/v1/knowledgebases/{KB}/{path}"),
+            Body::from("0123456789"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let etag = resp
+        .headers()
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .expect("the stored object has an ETag")
+        .to_string();
+    a.oneshot(
+        Request::builder()
+            .method("PATCH")
+            .uri(format!("/api/v1/knowledgebases/{KB}/{path}"))
+            .header(auth().0, auth().1)
+            .header(header::CONTENT_RANGE, content_range)
+            .header(header::IF_MATCH, &etag)
+            .body(Body::from("X"))
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+/// `Content-Range: bytes +1-+2/*` is refused as `Range: bytes=+1-+2` is on GET (#289).
+#[tokio::test]
+async fn patch_content_range_with_signed_numbers_is_400() {
+    let resp = patch_with_content_range("bytes +1-+2/*").await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = response_json(resp).await;
+    assert_eq!(json["error"], "invalid_request");
+}
+
+/// The `/total` of a PATCH `Content-Range` is `*` or digits, not discarded (#289).
+#[tokio::test]
+async fn patch_content_range_with_invalid_total_is_400() {
+    let resp = patch_with_content_range("bytes 0-1/abc").await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = response_json(resp).await;
+    assert_eq!(json["error"], "invalid_request");
+}
+
 /// PUT `ETag` is consistent across GET and HEAD responses.
 #[tokio::test]
 async fn m3_etag_round_trip() {

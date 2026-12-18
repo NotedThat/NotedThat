@@ -54,8 +54,8 @@ pub use preconditions::{
     unix_seconds_i64,
 };
 pub use range::{
-    ByteRange, LineIndex, LineRange, ParsedRange, RangeParseError, parse_line_range_header,
-    parse_range_header,
+    ByteRange, ContentRangeSpec, LineIndex, LineRange, ParsedRange, RangeParseError,
+    parse_content_range, parse_line_range_header, parse_range_header,
 };
 pub use setting::{flag_for, setting};
 pub use slug::{KbSlug, TenantSlug};
